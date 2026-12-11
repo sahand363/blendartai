@@ -603,7 +603,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") $("vw").clas
 let feedRuns = [], feedSteps = [], feedSel = new Set(), feedSelRun = "";
 const allDescs = () => feedSteps.filter(x => x.description).slice().sort((a, b) => a.step - b.step).map(x => x.description.trim());
 $("f-copyall").onclick = async () => { const t = allDescs(); if (!t.length) return toast("No descriptions yet");
-  try { await navigator.clipboard.writeText(t.join("\n\n")); toast("Copied " + t.length + " descriptions"); } catch (_) { toast("Copy failed, use Download"); } };
+  if (await copyText(t.join("\n\n"))) toast("Copied " + t.length + " descriptions"); else toast("Copy failed, use Download"); };
 $("f-dl").onclick = () => { const t = allDescs(); if (!t.length) return toast("No descriptions yet");
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([t.join("\n\n") + "\n"], {type: "text/plain"}));
   a.download = "descriptions-" + ($("f-run").value || "run") + ".txt"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
@@ -720,7 +720,7 @@ $("f-body").onclick = async e => {
   const d = e.target.dataset;
   if (d.sel !== undefined && e.target.type === "checkbox") { e.target.checked ? feedSel.add(d.sel) : feedSel.delete(d.sel); e.target.closest(".card").classList.toggle("sel", e.target.checked); feedSelUI(); return; }
   if (d.delone) { if (confirm("Delete this description?")) feedDelete([d.delone]); return; }
-  if (d.copy) { try { await navigator.clipboard.writeText($("desc-" + d.copy).textContent); toast("Copied"); } catch (_) { toast("Copy failed"); } }
+  if (d.copy) { toast(await copyText($("desc-" + d.copy).textContent) ? "Copied" : "Copy failed: select the text and press Ctrl+C"); }
   if (d.keep) { e.preventDefault(); try { await api("/api/pick", {method: "POST", json: {run: $("f-run").value, path: d.keep}}); toast("Kept"); } catch (err) { toast(err.message); } }
 };
 
@@ -827,6 +827,23 @@ async function loadPicked() {
 $("p-grid").onclick = async e => { const n = e.target.dataset.del; if (!n || !confirm("Remove from picked?")) return; await api("/api/picked?name=" + enc(n), {method: "DELETE"}); loadPicked(); };
 $("p-zip").onclick = () => { location.href = BASE + "/api/picked/zip"; };
 
+// copyText copies to the clipboard. Browsers only allow the modern clipboard
+// on HTTPS (or localhost), so on a plain-HTTP panel it falls back to the
+// older select-and-copy way, which works there too.
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try { await navigator.clipboard.writeText(text); return true; } catch (_) {}
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.setAttribute("readonly", "");
+  ta.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0";
+  document.body.appendChild(ta);
+  const prev = document.activeElement;
+  ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
+  let ok = false; try { ok = document.execCommand("copy"); } catch (_) {}
+  ta.remove(); if (prev && prev.focus) prev.focus({preventScroll: true});
+  return ok;
+}
 // ---------- models ----------
 let urlDefaults = {}, filters = {}, testing = {}, checkAll = {};
 function applyTest(r) { const p = lastSet.providers.find(x => x.id === r.provider_id); if (p) p.tests[r.model] = r.test; }
@@ -971,7 +988,7 @@ $("k-route").onchange = () => { syncRoute(); if ($("k-route").value === "relay")
 $("k-rmake").onclick = () => relayMake(false);
 $("k-rnew").onclick = () => { if (confirm("Make a new code? The relay keeps the old one until you run the new command on the foreign server.")) relayMake(true); };
 $("k-rtest").onclick = () => { relayOK = false; relayCheck(true); };
-$("k-rcopy").onclick = async () => { try { await navigator.clipboard.writeText($("k-rcmd").value); toast("Copied"); } catch (_) { $("k-rcmd").select(); toast("Press Ctrl+C to copy"); } };
+$("k-rcopy").onclick = async () => { if (await copyText($("k-rcmd").value)) toast("Copied"); else { $("k-rcmd").select(); toast("Press Ctrl+C to copy"); } };
 $("k-roff").onclick = async () => { if (!confirm("Stop using the foreign server? AI calls go out directly from this server again.")) return;
   try { relayShow(await api("/api/relay", {method: "DELETE"})); $("k-route").value = "direct"; syncRoute(); toast("AI calls go out directly now"); } catch (e) { $("k-err").textContent = e.message; } };
 $("k-proxy").addEventListener("input", syncProxy);

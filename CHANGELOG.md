@@ -1,0 +1,12 @@
+# Changelog
+
+## v1.6.0
+
+- **Foreign server relay**: Settings, *How AI calls go out*, *Through a foreign server*. Type the foreign server's IP, copy one command, paste it there. The panel connects by itself. TLS on port 443, a connect code both sides prove without sending, a 404 page for strangers (`scripts/relay.sh`, `blendartai-server relay`).
+- Proxy (`http`, `https`, `socks5`) and SSH (`ssh://user@host:22`, nothing installed there) are still there as the advanced route.
+- **Backup / restore**: one zip with runs, picked images, sources, styles and settings (keys optional). Panel (Settings) and SSH menu option 12. The same image is stored once, however many runs use it.
+- **Run list** in Descriptions: a searchable list of about 12 rows. Select several runs and delete them together.
+- **Copy** works on a plain-HTTP panel too (browsers block the modern clipboard without HTTPS).
+- The model list no longer jumps to the top while models are being tested.
+- The panel runs as its own system user instead of root. Plain-HTTP warning on the login page.
+- 9 fixes from the code review.
