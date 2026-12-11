@@ -8,12 +8,18 @@
 //	settings.json          (only when settings are included)
 //	sources/…  styles/…  picked/…  runs/<run>/…
 //
+// Every file is stored once. A file whose bytes equal one already in the zip
+// (a picked image is a copy of its run image) is listed in manifest.copies
+// instead, and import recreates it from the stored one.
+//
 // The login (auth.json), the setup code and TLS certificates are never
 // exported: the new server keeps its own.
 package backup
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,12 +28,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
 
 // Format is bumped when the layout changes in a way old readers can't load.
-const Format = 1
+const Format = 2
 
 // Dirs are the folders of the data dir that go into a backup.
 var Dirs = []string{"sources", "styles", "picked", "runs"}
@@ -42,6 +49,10 @@ type Manifest struct {
 	Keys      bool      `json:"keys"`
 	Files     int       `json:"files"`
 	Bytes     int64     `json:"bytes"`
+	// Copies maps a file to the stored file with the same bytes.
+	Copies map[string]string `json:"copies,omitempty"`
+	// SavedBytes is what Copies kept out of the zip.
+	SavedBytes int64 `json:"saved_bytes,omitempty"`
 }
 
 // ExportOptions picks what goes into the zip.
@@ -57,6 +68,7 @@ type ExportOptions struct {
 func Export(w io.Writer, dataDir string, opt ExportOptions) (Manifest, error) {
 	m := Manifest{App: "blendartai", Format: Format, Version: opt.Version, CreatedAt: time.Now().UTC(), Settings: opt.Settings, Keys: opt.Settings && opt.Keys}
 	zw := zip.NewWriter(w)
+	seen := map[string]string{} // sha256+size -> first stored name
 	onlyRuns := map[string]bool{}
 	for _, r := range opt.Runs {
 		onlyRuns[r] = true
@@ -87,10 +99,23 @@ func Export(w io.Writer, dataDir string, opt ExportOptions) (Manifest, error) {
 			if !e.Type().IsRegular() || strings.HasPrefix(e.Name(), ".tmp-") {
 				return nil
 			}
+			sum, size, err := hashFile(p)
+			if err != nil {
+				return err
+			}
+			if orig, ok := seen[sum]; ok {
+				if m.Copies == nil {
+					m.Copies = map[string]string{}
+				}
+				m.Copies[rel] = orig
+				m.SavedBytes += size
+				return nil
+			}
 			n, err := addFile(zw, rel, p, compressible(e.Name()))
 			if err != nil {
 				return err
 			}
+			seen[sum] = rel
 			m.Files++
 			m.Bytes += n
 			return nil
@@ -156,6 +181,21 @@ func addFile(zw *zip.Writer, name, src string, deflate bool) (int64, error) {
 	return io.Copy(dst, f)
 }
 
+// hashFile returns a key for the file's bytes (sha256 and size) and its size.
+func hashFile(p string) (string, int64, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", 0, err
+	}
+	return fmt.Sprintf("%s:%d", hex.EncodeToString(h.Sum(nil)), n), n, nil
+}
+
 func addBytes(zw *zip.Writer, name string, data []byte) error {
 	h := &zip.FileHeader{Name: name, Method: zip.Deflate}
 	h.Modified = time.Now()
@@ -182,6 +222,7 @@ func stripKeys(raw []byte) ([]byte, error) {
 	}
 	delete(s, "ssh_key")
 	delete(s, "ssh_password")
+	delete(s, "relay_token")
 	return json.MarshalIndent(s, "", "  ")
 }
 
@@ -282,6 +323,39 @@ func Import(zipPath, dataDir string, opt ImportOptions) (ImportResult, error) {
 			res.Added++
 		}
 	}
+	// Files stored once in the zip and listed as copies of it.
+	copies := make([]string, 0, len(res.Manifest.Copies))
+	for name := range res.Manifest.Copies {
+		copies = append(copies, name)
+	}
+	sort.Strings(copies)
+	for _, name := range copies {
+		rel, ok := safeRel(name)
+		orig, ok2 := safeRel(res.Manifest.Copies[name])
+		if !ok || !ok2 {
+			return res, fmt.Errorf("unsafe path in backup: %q", name)
+		}
+		if parts := strings.Split(rel, "/"); parts[0] == "runs" && len(parts) > 2 {
+			runs[parts[1]] = true
+		}
+		dst := filepath.Join(dataDir, filepath.FromSlash(rel))
+		exists := false
+		if _, err := os.Stat(dst); err == nil {
+			exists = true
+			if !opt.Overwrite {
+				res.Skipped++
+				continue
+			}
+		}
+		if err := copyLocal(filepath.Join(dataDir, filepath.FromSlash(orig)), dst); err != nil {
+			return res, fmt.Errorf("%s: %w", name, err)
+		}
+		if exists {
+			res.Replaced++
+		} else {
+			res.Added++
+		}
+	}
 	res.Runs = len(runs)
 	if opt.Settings && settingsFile != nil {
 		raw, err := readEntry(settingsFile, 8<<20)
@@ -304,6 +378,36 @@ func Import(zipPath, dataDir string, opt ImportOptions) (ImportResult, error) {
 		res.Settings = true
 	}
 	return res, nil
+}
+
+// copyLocal copies an already restored file to dst (via a temp file).
+func copyLocal(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".tmp-restore-*")
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(tmp, in); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return os.Rename(tmp.Name(), dst)
 }
 
 // safeRel accepts only paths inside the exported folders.
@@ -436,7 +540,7 @@ func keepLocalKeys(incoming, current []byte) ([]byte, error) {
 			}
 		}
 	}
-	for _, k := range []string{"ssh_key", "ssh_password"} {
+	for _, k := range []string{"ssh_key", "ssh_password", "relay_token"} {
 		if v, _ := in[k].(string); v == "" && cur[k] != nil {
 			in[k] = cur[k]
 		}

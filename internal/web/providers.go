@@ -135,6 +135,7 @@ func settingsView(s config.Settings) map[string]any {
 		"has_ssh_key":        strings.TrimSpace(s.SSHKey) != "",
 		"max_usd":            s.MaxUSD,
 		"proxy_url":          s.ProxyURL,
+		"has_relay_token":    s.RelayToken != "",
 		"default_urls":       defaults,
 	}
 }
@@ -143,7 +144,7 @@ func settingsView(s config.Settings) map[string]any {
 // the server's fingerprint is saved the first time it is seen.
 func (s *Server) proxyFor(set config.Settings) providers.Proxy {
 	return providers.Proxy{
-		URL: set.ProxyURL, SSHPassword: set.SSHPassword, SSHKey: set.SSHKey, SSHHostKey: set.SSHHostKey,
+		URL: set.ProxyURL, RelayToken: set.RelayToken, SSHPassword: set.SSHPassword, SSHKey: set.SSHKey, SSHHostKey: set.SSHHostKey,
 		OnHostKey: func(fp string) {
 			_, err := s.settings.Update(func(c *config.Settings) error {
 				if c.SSHHostKey == "" && c.ProxyURL == set.ProxyURL {

@@ -102,6 +102,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/steps/delete", a(s.handleDeleteSteps))
 	mux.HandleFunc("GET /api/runs", a(s.handleRuns))
 	mux.HandleFunc("DELETE /api/runs", a(s.handleDeleteRun))
+	mux.HandleFunc("POST /api/runs/delete", a(s.handleDeleteRuns))
 	mux.HandleFunc("GET /api/image", a(s.handleImage))
 	mux.HandleFunc("POST /api/pick", a(s.handlePick))
 	mux.HandleFunc("POST /api/reject", a(s.handleReject))
@@ -120,6 +121,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/settings", a(s.handleGetSettings))
 	mux.HandleFunc("PUT /api/settings", a(s.handlePutSettings))
 	mux.HandleFunc("POST /api/proxy/test", a(s.handleProxyTest))
+	mux.HandleFunc("GET /api/relay", a(s.handleGetRelay))
+	mux.HandleFunc("POST /api/relay", a(s.handleSetRelay))
+	mux.HandleFunc("DELETE /api/relay", a(s.handleDeleteRelay))
 	mux.HandleFunc("GET /api/backup", a(s.handleBackup))
 	mux.HandleFunc("POST /api/restore", a(s.handleRestore))
 
@@ -548,6 +552,38 @@ func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleDeleteRuns deletes several runs at once. The run in progress is kept.
+func (s *Server) handleDeleteRuns(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Runs []string `json:"runs"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if len(req.Runs) == 0 || len(req.Runs) > 10000 {
+		writeErr(w, http.StatusBadRequest, "pick at least one run")
+		return
+	}
+	live := ""
+	if s.runner.Running() {
+		live = s.runner.Status().RunID
+	}
+	deleted, skipped := 0, 0
+	var errs []string
+	for _, id := range req.Runs {
+		if id == live {
+			skipped++
+			continue
+		}
+		if err := s.store.DeleteRun(id); err != nil {
+			errs = append(errs, id+": "+err.Error())
+			continue
+		}
+		deleted++
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted, "skipped": skipped, "errors": errs})
 }
 
 func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {

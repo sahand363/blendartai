@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sahand363/blendartai/internal/imageprep"
+	"github.com/sahand363/blendartai/internal/relay"
 	"github.com/sahand363/blendartai/internal/sshproxy"
 )
 
@@ -116,10 +117,13 @@ type Client struct {
 }
 
 // Proxy is how AI calls leave this server. URL may be empty (direct),
-// http(s)://, socks5:// or ssh://user@host:port. For ssh:// the password,
-// private key and remembered host key come from the other fields.
+// relay://host:port (a Blendartai relay on a foreign server), http(s)://,
+// socks5:// or ssh://user@host:port. For ssh:// the password, private key
+// and remembered host key come from the other fields; for relay:// the
+// connect code is RelayToken.
 type Proxy struct {
 	URL         string
+	RelayToken  string
 	SSHPassword string
 	SSHKey      string
 	SSHHostKey  string
@@ -132,6 +136,19 @@ func (p Proxy) Transport() (*http.Transport, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	raw := strings.TrimSpace(p.URL)
 	if raw == "" {
+		return tr, nil
+	}
+	if relay.IsRelay(raw) {
+		addr, err := relay.Parse(raw)
+		if err != nil {
+			return nil, err
+		}
+		if !relay.ValidToken(p.RelayToken) {
+			return nil, errors.New("the foreign server has no connect code yet: make one in Settings")
+		}
+		d := &relay.Dialer{Addr: addr, Token: p.RelayToken}
+		tr.Proxy = nil
+		tr.DialContext = d.DialContext
 		return tr, nil
 	}
 	if sshproxy.IsSSH(raw) {
@@ -157,7 +174,7 @@ func (p Proxy) Transport() (*http.Transport, error) {
 	switch pu.Scheme {
 	case "http", "https", "socks5", "socks5h":
 	default:
-		return nil, fmt.Errorf("proxy must start with http://, https://, socks5:// or ssh://")
+		return nil, fmt.Errorf("proxy must start with relay://, http://, https://, socks5:// or ssh://")
 	}
 	if pu.Scheme == "socks5h" {
 		pu.Scheme = "socks5" // Go's SOCKS5 already resolves names on the proxy

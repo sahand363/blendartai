@@ -119,3 +119,51 @@ func TestNotABackup(t *testing.T) {
 		t.Fatal("zip without manifest accepted")
 	}
 }
+
+func TestSameImageStoredOnce(t *testing.T) {
+	src := t.TempDir()
+	img := strings.Repeat("pixel", 1000)
+	write(t, filepath.Join(src, "runs", "r1", "001_a__b", "01.png"), img)
+	write(t, filepath.Join(src, "runs", "r1", "001_a__b", "01.json"), `{"seed":1}`)
+	write(t, filepath.Join(src, "picked", "r1__001_a__b__01.png"), img)
+	write(t, filepath.Join(src, "picked", "r1__001_a__b__01.json"), `{"seed":1}`)
+
+	var buf bytes.Buffer
+	m, err := Export(&buf, src, ExportOptions{Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Files != 2 || len(m.Copies) != 2 || m.SavedBytes != int64(len(img))+10 {
+		t.Fatalf("manifest %+v", m)
+	}
+	zr, _ := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	pngs := 0
+	for _, f := range zr.File {
+		if strings.HasSuffix(f.Name, ".png") {
+			pngs++
+		}
+	}
+	if pngs != 1 {
+		t.Fatalf("image stored %d times", pngs)
+	}
+
+	dst := t.TempDir()
+	zp := filepath.Join(t.TempDir(), "b.zip")
+	os.WriteFile(zp, buf.Bytes(), 0o600)
+	res, err := Import(zp, dst, ImportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Added != 4 {
+		t.Fatalf("result %+v", res)
+	}
+	for _, p := range []string{"runs/r1/001_a__b/01.png", "picked/r1__001_a__b__01.png"} {
+		if b, _ := os.ReadFile(filepath.Join(dst, filepath.FromSlash(p))); string(b) != img {
+			t.Fatalf("%s not restored", p)
+		}
+	}
+	res, _ = Import(zp, dst, ImportOptions{})
+	if res.Added != 0 || res.Skipped != 4 {
+		t.Fatalf("second import %+v", res)
+	}
+}

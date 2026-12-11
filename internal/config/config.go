@@ -203,9 +203,12 @@ type Settings struct {
 	// images are off.
 	PricePerDescribe float64 `json:"price_per_describe"`
 	MaxUSD           float64 `json:"max_usd"`
-	// ProxyURL is where AI calls go out: empty (direct), http(s)://,
-	// socks5:// or ssh://user@host:port (an SSH server used as a tunnel).
+	// ProxyURL is where AI calls go out: empty (direct), relay://host:port
+	// (a Blendartai relay on a foreign server), http(s)://, socks5:// or
+	// ssh://user@host:port (an SSH server used as a tunnel).
 	ProxyURL string `json:"proxy_url,omitempty"`
+	// RelayToken is the connect code shared with the relay (relay:// only).
+	RelayToken string `json:"relay_token,omitempty"`
 	// SSH proxy secrets: a password (or the key's passphrase) and/or a
 	// private key. SSHHostKey is the server's fingerprint, saved on the
 	// first connection and checked after that.
@@ -274,11 +277,11 @@ func (s *Settings) Validate() error {
 	}
 	if s.ProxyURL != "" {
 		ok := false
-		for _, p := range []string{"http://", "https://", "socks5://", "socks5h://", "ssh://"} {
+		for _, p := range []string{"relay://", "http://", "https://", "socks5://", "socks5h://", "ssh://"} {
 			ok = ok || strings.HasPrefix(strings.ToLower(s.ProxyURL), p)
 		}
 		if !ok {
-			return errors.New("proxy must start with http://, https://, socks5:// or ssh://")
+			return errors.New("proxy must start with relay://, http://, https://, socks5:// or ssh://")
 		}
 	}
 	ids := map[string]bool{}

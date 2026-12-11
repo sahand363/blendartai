@@ -14,6 +14,7 @@
 //	                                   sources, styles and settings
 //	blendartai-server restore FILE.zip [--settings] [--overwrite]
 //	                                   bring a backup in (adds missing files)
+//	blendartai-server relay            run as a relay on a foreign server (relay.sh sets it up)
 //	blendartai-server version
 //
 // The SSH menu (sudo blendartai) wraps these.
@@ -29,6 +30,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -36,6 +38,7 @@ import (
 	"github.com/sahand363/blendartai/internal/auth"
 	"github.com/sahand363/blendartai/internal/backup"
 	"github.com/sahand363/blendartai/internal/config"
+	"github.com/sahand363/blendartai/internal/relay"
 	"github.com/sahand363/blendartai/internal/runner"
 	"github.com/sahand363/blendartai/internal/store"
 	"github.com/sahand363/blendartai/internal/tlsx"
@@ -66,8 +69,10 @@ func main() {
 		err = backupCmd(os.Args[2:])
 	case "restore":
 		err = restoreCmd(os.Args[2:])
+	case "relay":
+		err = relayCmd()
 	case "help", "-h", "--help":
-		fmt.Println("usage: blendartai-server [serve|reset-password|setup-code|info|backup FILE|restore FILE|version]")
+		fmt.Println("usage: blendartai-server [serve|reset-password|setup-code|info|backup FILE|restore FILE|relay|version]")
 	default:
 		err = fmt.Errorf("unknown command %q", cmd)
 	}
@@ -75,6 +80,33 @@ func main() {
 		fmt.Fprintln(os.Stderr, "blendartai:", err)
 		os.Exit(1)
 	}
+}
+
+// relayCmd runs the relay a panel sends its AI calls through. Settings come
+// from the environment (relay.sh writes them to /etc/blendartai-relay.env).
+func relayCmd() error {
+	port := relay.DefaultPort
+	if v := strings.TrimSpace(os.Getenv("BLENDARTAI_RELAY_PORT")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("bad BLENDARTAI_RELAY_PORT %q", v)
+		}
+		port = n
+	}
+	dir := strings.TrimSpace(os.Getenv("BLENDARTAI_RELAY_DIR"))
+	if dir == "" {
+		dir = "/var/lib/blendartai-relay"
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	srv := &relay.Server{
+		Addr:    ":" + strconv.Itoa(port),
+		Token:   strings.TrimSpace(os.Getenv("BLENDARTAI_RELAY_TOKEN")),
+		CertDir: dir,
+		Logger:  logger.With("version", version),
+	}
+	return srv.Serve(ctx)
 }
 
 func dataDir() string {

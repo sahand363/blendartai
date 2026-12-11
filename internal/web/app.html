@@ -97,6 +97,14 @@ main{max-width:1300px;margin:0 auto;padding:18px 16px 60px}
 .sw input:checked+i{background:var(--accent2)}.sw input:checked+i:after{left:21px}
 .pipe div.skip{opacity:.35;text-decoration:line-through}
 .feed{display:flex;flex-direction:column;gap:12px}
+.runlist{border:1px solid var(--line);border-radius:var(--r);max-height:calc(12 * 38px);overflow-y:auto;background:var(--panel)}
+.runrow{display:flex;gap:10px;align-items:center;padding:0 12px;height:38px;border-bottom:1px solid var(--line);cursor:pointer;font-size:13px}
+.runrow:last-child{border-bottom:0}
+.runrow:hover{background:rgba(255,255,255,.03)}
+.runrow.on{background:rgba(255,255,255,.06);box-shadow:inset 3px 0 0 var(--accent)}
+.runrow input{width:auto;margin:0}
+.runrow .rid{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.runrow .rn{color:var(--muted);white-space:nowrap}
 .card.step.sel{border-color:var(--accent)}
 .step{display:grid;grid-template-columns:minmax(260px,420px) 1fr;gap:16px}
 .step .desc{white-space:pre-wrap;font-size:13px;line-height:1.55}
@@ -219,8 +227,15 @@ code{background:#10131a;padding:2px 6px;border-radius:6px}
 </section>
 
 <section id="t-feed" class="hidden">
-  <div class="row" style="margin-bottom:12px">
-    <select id="f-run"></select>
+  <div class="row" style="margin-bottom:8px;align-items:center">
+    <input id="r-find" placeholder="Find a run (date, model)" style="max-width:260px">
+    <label style="display:flex;gap:8px;align-items:center;margin:0;flex:0 0 auto;cursor:pointer"><input type="checkbox" id="r-all" style="width:auto"> Select all runs</label>
+    <button id="r-del" class="danger" disabled style="flex:0 0 auto">Delete selected runs</button>
+    <span class="muted" id="r-count" style="font-size:12px"></span>
+  </div>
+  <div class="runlist" id="r-list"></div>
+  <div class="row" style="margin:12px 0">
+    <select id="f-run" class="hidden"></select>
     <select id="f-filter" style="max-width:180px"><option value="">All steps</option><option value="done">Finished</option><option value="failed">Failed</option></select>
     <button id="f-refresh">Refresh</button>
     <button id="f-copyall">Copy all</button>
@@ -303,8 +318,27 @@ code{background:#10131a;padding:2px 6px;border-radius:6px}
         <div><label>On a rate limit, wait (seconds) then retry</label><input id="k-lwait" type="number" min="5" max="3600"></div>
         <div><label>Retries before the run stops (0 = stop at once)</label><input id="k-lret" type="number" min="0" max="100"></div>
       </div>
-      <h3 style="margin:22px 0 0">Proxy for AI calls</h3>
-      <p class="muted" style="font-size:12px;margin:6px 0 0">Leave empty to connect directly. To send the calls through another server you can log in to with SSH, write <code>ssh://user@server-ip:22</code> and give its password or private key: nothing needs to be installed on that server. <code>http://</code>, <code>https://</code> and <code>socks5://</code> proxies work too.</p>
+      <h3 style="margin:22px 0 0">How AI calls go out</h3>
+      <p class="muted" style="font-size:12px;margin:6px 0 0">Send the calls to the AI providers from another server's IP, for example when a provider refuses this server's country.</p>
+      <label>Route</label>
+      <select id="k-route"><option value="direct">Directly from this server</option><option value="relay">Through a foreign server (recommended, one command)</option><option value="proxy">Through a proxy or SSH (advanced)</option></select>
+      <div id="k-relay" class="hidden" style="margin-top:6px">
+        <div class="row">
+          <div style="flex:2"><label>Foreign server IP (or domain)</label><input id="k-rhost" placeholder="203.0.113.7" autocomplete="off"></div>
+          <div style="flex:1"><label>Port (443 looks like any website)</label><input id="k-rport" type="number" min="1" max="65535" value="443"></div>
+        </div>
+        <div class="row" style="margin-top:10px"><button class="primary" id="k-rmake">Make the connect command</button></div>
+        <div id="k-rbox" class="hidden" style="margin-top:12px">
+          <label>On the foreign server, log in as root, paste this and press Enter:</label>
+          <textarea id="k-rcmd" rows="3" readonly style="width:100%;background:#10131a;border:1px solid var(--line);border-radius:9px;padding:9px 11px;color:var(--text);font:12px ui-monospace,monospace;resize:none"></textarea>
+          <div class="row" style="margin-top:6px;align-items:center"><button id="k-rcopy">Copy command</button><span id="k-rstat" class="muted" style="font-size:13px"></span></div>
+          <p class="muted" style="font-size:12px;margin:10px 0 0">The panel connects by itself once the command finishes. Nothing else to do. The code in the command is a secret: whoever has it can use the relay.</p>
+          <div class="row" style="margin-top:8px"><button id="k-rtest">Test again</button><button id="k-rnew">New connect code</button><button class="danger" id="k-roff">Stop using it</button></div>
+          <p class="muted" style="font-size:12px;margin:10px 0 0">To remove the relay from the foreign server later: <code id="k-runinst"></code></p>
+        </div>
+      </div>
+      <div id="k-proxybox" class="hidden">
+      <p class="muted" style="font-size:12px;margin:6px 0 0">For a server you can log in to with SSH, write <code>ssh://user@server-ip:22</code> and give its password or private key: nothing needs to be installed on that server. <code>http://</code>, <code>https://</code> and <code>socks5://</code> proxies work too (for example a v2ray or xray client on this server: <code>socks5://127.0.0.1:10808</code>).</p>
       <label>Proxy</label><input id="k-proxy" placeholder="ssh://root@203.0.113.10:22  or  socks5://127.0.0.1:1080" autocomplete="off">
       <div id="k-ssh" class="hidden">
         <label>SSH password (or the key's passphrase) <span class="muted" id="k-sshpw-s"></span></label><input id="k-sshpw" type="password" autocomplete="new-password" placeholder="leave empty to keep the saved one">
@@ -315,6 +349,7 @@ code{background:#10131a;padding:2px 6px;border-radius:6px}
         <div class="row"><input id="k-hostkey" readonly placeholder="not connected yet"><button id="k-hostkey-x">Forget</button></div>
       </div>
       <div class="row" style="margin-top:10px"><button id="k-ptest">Save and test proxy</button><span class="muted" id="k-pmsg" style="font-size:12px"></span></div>
+      </div>
       <div style="margin-top:16px"><button class="primary" id="k-save">Save</button></div>
       <div class="err" id="k-err"></div>
     </div>
@@ -579,8 +614,60 @@ async function loadFeedRuns() {
   const sel = $("f-run"), prev = sel.value;
   sel.innerHTML = feedRuns.length ? feedRuns.map(r => '<option value="' + esc(r.run_id) + '">' + esc(r.run_id) + (r.state.status === "running" ? " · running" : "") + "</option>").join("") : "<option value=''>No runs yet</option>";
   if (prev && feedRuns.some(r => r.run_id === prev)) sel.value = prev;
+  const have = new Set(feedRuns.map(r => r.run_id)); [...runSel].forEach(x => { if (!have.has(x)) runSel.delete(x); });
+  renderRunList();
   loadFeed();
 }
+// ---------- run list (pick one to view, tick several to delete) ----------
+let runSel = new Set(), runShown = [];
+const runStatus = r => (liveState && liveState.run_id === r.run_id && ["running", "pausing", "paused", "stopping"].includes(liveState.status)) ? liveState.status : (r.state.status || "");
+function runLine(r) {
+  const st = r.state, n = st.descriptions || 0, im = st.images_done || 0;
+  const t0 = st.started_at ? new Date(st.started_at) : null, when = t0 && t0.getFullYear() > 2000 ? t0.toLocaleString() : "";
+  return {text: [r.run_id, when, st.describe_model || "", st.image_model || ""].join(" ").toLowerCase(),
+    meta: n + " desc · " + (st.text_only ? "text only" : im + " img") + (when ? " · " + when : "")};
+}
+function renderRunList() {
+  const q = $("r-find").value.trim().toLowerCase(), cur = $("f-run").value;
+  const rows = feedRuns.map(r => ({r, l: runLine(r)})).filter(x => !q || x.l.text.includes(q));
+  runShown = rows.map(x => x.r.run_id);
+  $("r-list").innerHTML = rows.map(({r, l}) => {
+    const st = runStatus(r);
+    return '<div class="runrow' + (r.run_id === cur ? " on" : "") + '" data-run="' + esc(r.run_id) + '">' +
+      '<input type="checkbox" data-rsel="' + esc(r.run_id) + '"' + (runSel.has(r.run_id) ? " checked" : "") + ">" +
+      '<span class="rid">' + esc(r.run_id) + "</span>" +
+      (st ? '<span class="pill ' + esc(st) + '">' + esc(st) + "</span>" : "") +
+      '<span class="rn">' + esc(l.meta) + "</span></div>";
+  }).join("") || '<div class="runrow muted" style="cursor:default">' + (feedRuns.length ? "No run matches." : "No runs yet. Start one from the Dashboard.") + "</div>";
+  $("r-count").textContent = feedRuns.length ? (q ? rows.length + " of " : "") + feedRuns.length + " runs" : "";
+  runSelUI();
+}
+function runSelUI() {
+  const n = runSel.size;
+  $("r-del").disabled = !n; $("r-del").textContent = n ? "Delete selected runs (" + n + ")" : "Delete selected runs";
+  $("r-all").checked = runShown.length > 0 && runShown.every(x => runSel.has(x));
+}
+$("r-find").oninput = renderRunList;
+$("r-all").onchange = () => { runShown.forEach(x => $("r-all").checked ? runSel.add(x) : runSel.delete(x)); renderRunList(); };
+$("r-list").onclick = e => {
+  const cb = e.target.dataset && e.target.dataset.rsel;
+  if (cb !== undefined && e.target.type === "checkbox") { e.target.checked ? runSel.add(cb) : runSel.delete(cb); runSelUI(); return; }
+  const row = e.target.closest(".runrow"); if (!row || !row.dataset.run) return;
+  $("f-run").value = row.dataset.run;
+  document.querySelectorAll("#r-list .runrow").forEach(x => x.classList.toggle("on", x === row));
+  loadFeed();
+};
+$("r-del").onclick = async () => {
+  const ids = [...runSel]; if (!ids.length) return;
+  if (!confirm("Delete " + ids.length + " run" + (ids.length > 1 ? "s" : "") + " with all their descriptions and images? Picked copies stay. This can't be undone.")) return;
+  try {
+    const r = await api("/api/runs/delete", {method: "POST", json: {runs: ids}});
+    ids.forEach(x => runSel.delete(x));
+    toast(r.deleted + " deleted" + (r.skipped ? ", the running one was kept" : ""));
+    if (r.errors && r.errors.length) alert(r.errors.join("\n"));
+  } catch (e) { alert(e.message); }
+  loadFeedRuns();
+};
 async function loadFeed() {
   const run = $("f-run").value;
   if (!run) { $("f-body").innerHTML = '<p class="muted">Nothing yet. Start a run from the Dashboard.</p>'; $("f-count").textContent = ""; return; }
@@ -763,6 +850,9 @@ async function testAll(pid) {
 function renderModels(s) {
   lastSet = s; urlDefaults = s.default_urls || {};
   $("m-desc").textContent = refLabel(s, s.describe_model); $("m-img").textContent = refLabel(s, s.image_model);
+  // Re-drawing the list must not move it: keep each model box's scroll and the page's.
+  const keep = {}; document.querySelectorAll("#prov-list .models[data-pid]").forEach(el => { keep[el.dataset.pid] = el.scrollTop; });
+  const pageY = window.scrollY;
   $("prov-list").innerHTML = s.providers.length ? s.providers.map(p => {
     const f = (filters[p.id] || "").toLowerCase();
     const models = p.models.filter(m => !f || m.toLowerCase().includes(f));
@@ -776,12 +866,14 @@ function renderModels(s) {
       (p.base_url ? '<div class="muted" style="font-size:12px">' + esc(p.base_url) + "</div>" : "") +
       (p.check_error ? '<div class="err">Check failed: ' + esc(p.check_error) + "</div>" : '<div class="ok" style="font-size:12px;margin-top:4px">Key works · ' + p.models.length + " models" + (tested.length ? '<span class="muted"> · tested ' + tested.length + ", " + okN + " OK</span>" : "") + "</div>") +
       '<div class="row" style="margin-top:10px"><input placeholder="Filter models" data-filter="' + p.id + '" value="' + esc(filters[p.id] || "") + '"><input placeholder="Or type a model name" data-manual="' + p.id + '"><button data-manualgo="' + p.id + '">Use typed</button></div>' +
-      '<div class="models">' + (models.map(m => { const t = p.tests[m], busy = testing[p.id + "|" + m];
+      '<div class="models" data-pid="' + esc(p.id) + '">' + (models.map(m => { const t = p.tests[m], busy = testing[p.id + "|" + m];
         return '<div class="model" title="' + esc(t ? t.message + " · " + t.latency_ms + " ms · " + new Date(t.at).toLocaleString() : "not tested") + '"><span class="dot ' + (busy ? "busy" : t ? esc(t.state) : "") + '"></span><span>' + esc(m) + '</span>' +
         '<span class="tmsg ' + (t ? esc(t.state) : "") + '">' + (busy ? "testing…" : t ? esc((t.latency_ms / 1000).toFixed(1) + "s · " + t.message) : "") + "</span>" +
         '<button data-test="' + p.id + '" data-m="' + esc(m) + '"' + (busy ? " disabled" : "") + ">Test</button>" + '<button class="' + (isD(m) ? "act" : "") + '" data-role="describe" data-p="' + p.id + '" data-m="' + esc(m) + '">' + (isD(m) ? "✓ Describe" : "Describe") + "</button>" +
         (p.can_images ? '<button class="' + (isI(m) ? "act" : "") + '" data-role="image" data-p="' + p.id + '" data-m="' + esc(m) + '">' + (isI(m) ? "✓ Image" : "Image") + "</button>" : "") + "</div>"; }).join("") || '<div class="model muted">No models</div>') + "</div></div>";
   }).join("") : '<p class="muted">No providers yet. Add one above.</p>';
+  document.querySelectorAll("#prov-list .models[data-pid]").forEach(el => { if (keep[el.dataset.pid] !== undefined) el.scrollTop = keep[el.dataset.pid]; });
+  if (window.scrollY !== pageY) window.scrollTo(0, pageY);
 }
 async function loadModels() { renderModels(await api("/api/settings")); syncURL(); }
 function syncURL() { const k = $("n-kind").value; $("n-url").placeholder = urlDefaults[k] || "https://your-host/v1"; $("n-urlhint").textContent = k === "custom" ? "(required)" : "(leave empty for the official API, or set a relay)"; }
@@ -833,13 +925,66 @@ async function loadSettings() {
   $("k-sshpw-s").textContent = s.has_ssh_password ? "(saved)" : "";
   $("k-sshkey-s").textContent = s.has_ssh_key ? "(saved)" : "";
   $("k-hostkey").value = s.ssh_host_key || "";
-  syncProxy();
+  const pu = (s.proxy_url || "").trim();
+  $("k-route").value = !pu ? "direct" : /^relay:\/\//i.test(pu) ? "relay" : "proxy";
+  if (/^relay:\/\//i.test(pu)) $("k-proxy").value = "";
+  syncProxy(); syncRoute();
+  loadRelay();
 }
 function syncProxy() { $("k-ssh").classList.toggle("hidden", !/^ssh:\/\//i.test($("k-proxy").value.trim())); }
+function syncRoute() { const r = $("k-route").value; $("k-relay").classList.toggle("hidden", r !== "relay"); $("k-proxybox").classList.toggle("hidden", r !== "proxy"); }
+// ---------- foreign server (relay) ----------
+let relayTimer = null, relayOK = false;
+function relayShow(v) {
+  $("k-rbox").classList.toggle("hidden", !v.active);
+  if (!v.active) { stopRelayPoll(); if (lastSet && /^relay:\/\//i.test(lastSet.proxy_url || "")) lastSet.proxy_url = ""; return; }
+  $("k-rhost").value = v.host; $("k-rport").value = v.port;
+  $("k-rcmd").value = v.command; $("k-runinst").textContent = v.uninstall;
+  if (lastSet) lastSet.proxy_url = "relay://" + (v.host.includes(":") ? "[" + v.host + "]" : v.host) + ":" + v.port;
+}
+async function loadRelay() {
+  try { const v = await api("/api/relay"); relayShow(v); if (v.active && $("k-route").value === "relay") relayCheck(true); } catch (_) {}
+}
+function stopRelayPoll() { clearTimeout(relayTimer); relayTimer = null; }
+// relayCheck tests the route; while it isn't up yet it tries again every few seconds.
+async function relayCheck(keepTrying) {
+  stopRelayPoll();
+  if ($("t-settings").classList.contains("hidden") || $("k-route").value !== "relay" || $("k-rbox").classList.contains("hidden")) return;
+  if (!relayOK) $("k-rstat").innerHTML = "Waiting for the foreign server… run the command there.";
+  let r; try { r = await api("/api/proxy/test", {method: "POST"}); } catch (e) { r = {ok: false, error: e.message}; }
+  relayOK = !!r.ok;
+  if (r.ok) { $("k-rstat").innerHTML = '<span class="ok">Connected. AI providers now see ' + esc(r.ip) + "</span> (" + r.latency_ms + " ms)"; return; }
+  const err = r.error || "";
+  const hint = /connect code/.test(err) ? "The foreign server has a different code: run the command above on it again." :
+    /refused|timeout|timed out|reach/i.test(err) ? "Waiting for the foreign server… run the command there (and open the port in its firewall if it has one)." : err;
+  $("k-rstat").innerHTML = '<span style="color:var(--muted)">' + esc(hint) + "</span>";
+  if (keepTrying) relayTimer = setTimeout(() => relayCheck(true), 5000);
+}
+async function relayMake(newCode) {
+  $("k-err").textContent = "";
+  try {
+    const v = await api("/api/relay", {method: "POST", json: {host: $("k-rhost").value.trim(), port: +$("k-rport").value || 443, new_code: !!newCode}});
+    relayOK = false; relayShow(v); relayCheck(true);
+  } catch (e) { $("k-err").textContent = e.message; }
+}
+$("k-route").onchange = () => { syncRoute(); if ($("k-route").value === "relay") loadRelay(); else stopRelayPoll(); };
+$("k-rmake").onclick = () => relayMake(false);
+$("k-rnew").onclick = () => { if (confirm("Make a new code? The relay keeps the old one until you run the new command on the foreign server.")) relayMake(true); };
+$("k-rtest").onclick = () => { relayOK = false; relayCheck(true); };
+$("k-rcopy").onclick = async () => { try { await navigator.clipboard.writeText($("k-rcmd").value); toast("Copied"); } catch (_) { $("k-rcmd").select(); toast("Press Ctrl+C to copy"); } };
+$("k-roff").onclick = async () => { if (!confirm("Stop using the foreign server? AI calls go out directly from this server again.")) return;
+  try { relayShow(await api("/api/relay", {method: "DELETE"})); $("k-route").value = "direct"; syncRoute(); toast("AI calls go out directly now"); } catch (e) { $("k-err").textContent = e.message; } };
 $("k-proxy").addEventListener("input", syncProxy);
+// routeURL is the proxy setting the Save button sends for the chosen route.
+function routeURL() {
+  const r = $("k-route").value;
+  if (r === "direct") return "";
+  if (r === "relay") return lastSet && /^relay:\/\//i.test(lastSet.proxy_url || "") ? lastSet.proxy_url : "";
+  return $("k-proxy").value.trim();
+}
 function settingsBody() {
   const b = {describe_prompt: $("k-prompt").value, prompt_suffix: $("k-suffix").value, image_size: $("k-size").value, target_images: +$("k-target").value,
-    price_per_image: +$("k-price").value, price_per_describe: +$("k-dprice").value, max_usd: +$("k-usd").value, proxy_url: $("k-proxy").value.trim(),
+    price_per_image: +$("k-price").value, price_per_describe: +$("k-dprice").value, max_usd: +$("k-usd").value, proxy_url: routeURL(),
     style_from: $("k-stylefrom").value, step_delay_sec: +$("k-delay").value, limit_wait_sec: +$("k-lwait").value, limit_retries: +$("k-lret").value};
   if ($("k-sshpw").value) b.ssh_password = $("k-sshpw").value;
   if ($("k-sshkey").value.trim()) b.ssh_key = $("k-sshkey").value;
