@@ -138,12 +138,32 @@ func (r *reloader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return r.cert, nil
 }
 
+// certCovers reports whether the certificate at path exists, is still
+// valid for a while, and names host (an IP or a DNS name). A self-signed
+// certificate made for an old domain or IP is made again.
+func certCovers(path, host string) bool {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	b, _ := pem.Decode(raw)
+	if b == nil {
+		return false
+	}
+	c, err := x509.ParseCertificate(b.Bytes)
+	if err != nil || time.Until(c.NotAfter) < 30*24*time.Hour {
+		return false
+	}
+	if host == "" {
+		return true
+	}
+	return c.VerifyHostname(host) == nil
+}
+
 func ensureSelfSigned(dir, host string) (string, string, error) {
 	crt, key := filepath.Join(dir, "self.crt"), filepath.Join(dir, "self.key")
-	if _, err := os.Stat(crt); err == nil {
-		if _, err := os.Stat(key); err == nil {
-			return crt, key, nil
-		}
+	if _, err := os.Stat(key); err == nil && certCovers(crt, host) {
+		return crt, key, nil
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", "", err

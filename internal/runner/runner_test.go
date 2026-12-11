@@ -295,3 +295,24 @@ func TestLimitWaits(t *testing.T) {
 		t.Fatalf("reason %s waits %d calls %d", s.StopReason, waits.Load(), d.calls.Load())
 	}
 }
+
+func TestPairDeckSizeAndLargePool(t *testing.T) {
+	d := &pairDeck{contents: []string{"a", "b", "c"}, styles: []string{"b", "c", "d", "e"}, rng: New(nil, nil).rng}
+	if got, want := d.size(), len(d.all()); got != want || got != 10 {
+		t.Fatalf("size %d, all %d", got, want)
+	}
+	big := make([]string, 600)
+	for i := range big {
+		big[i] = string(rune('A'+i%26)) + string(rune('a'+i/26))
+	}
+	d = &pairDeck{contents: big, styles: big, rng: New(nil, nil).rng}
+	for i := 0; i < 1000; i++ {
+		p := d.next()
+		if p[0] == p[1] {
+			t.Fatal("same image paired with itself")
+		}
+	}
+	if d.deck != nil {
+		t.Fatal("large pool must not build the deck")
+	}
+}

@@ -56,7 +56,7 @@ func TestOpenAICompatible(t *testing.T) {
 		return &APIError{Status: 404, Body: "nf"}
 	})
 	defer srv.Close()
-	c, err := New(Config{Kind: KindCustom, BaseURL: srv.URL + "/v1/", APIKey: "k1"}, "")
+	c, err := New(Config{Kind: KindCustom, BaseURL: srv.URL + "/v1/", APIKey: "k1"}, Proxy{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestOpenAICompatible(t *testing.T) {
 	if err != nil || mime != "image/png" || string(data) != string(png) {
 		t.Fatalf("image %q %v", mime, err)
 	}
-	bad, _ := New(Config{Kind: KindCustom, BaseURL: srv.URL + "/v1", APIKey: "nope"}, "")
+	bad, _ := New(Config{Kind: KindCustom, BaseURL: srv.URL + "/v1", APIKey: "nope"}, Proxy{})
 	_, err = bad.ListModels(ctx)
 	if !IsAuth(err) || !strings.Contains(err.Error(), "bad key") {
 		t.Fatalf("want auth error, got %v", err)
@@ -108,7 +108,7 @@ func TestGemini(t *testing.T) {
 		return &APIError{Status: 429, Body: "RESOURCE_EXHAUSTED"}
 	})
 	defer srv.Close()
-	c, _ := New(Config{Kind: KindGemini, BaseURL: srv.URL, APIKey: "g"}, "")
+	c, _ := New(Config{Kind: KindGemini, BaseURL: srv.URL, APIKey: "g"}, Proxy{})
 	ctx := context.Background()
 	ms, err := c.ListModels(ctx)
 	if err != nil || strings.Join(ms, ",") != "gemini-x,imagen-4" {
@@ -143,7 +143,7 @@ func TestAnthropic(t *testing.T) {
 		return map[string]any{"content": []map[string]string{{"type": "text", "text": "ok"}}}
 	})
 	defer srv.Close()
-	c, _ := New(Config{Kind: KindAnthropic, BaseURL: srv.URL, APIKey: "a"}, "")
+	c, _ := New(Config{Kind: KindAnthropic, BaseURL: srv.URL, APIKey: "a"}, Proxy{})
 	ctx := context.Background()
 	if ms, err := c.ListModels(ctx); err != nil || len(ms) != 1 {
 		t.Fatalf("%v %v", ms, err)
@@ -157,13 +157,13 @@ func TestAnthropic(t *testing.T) {
 }
 
 func TestNewValidates(t *testing.T) {
-	if _, err := New(Config{Kind: KindCustom, APIKey: "k"}, ""); err == nil {
+	if _, err := New(Config{Kind: KindCustom, APIKey: "k"}, Proxy{}); err == nil {
 		t.Fatal("custom without URL should fail")
 	}
-	if _, err := New(Config{Kind: KindOpenAI}, ""); err == nil {
+	if _, err := New(Config{Kind: KindOpenAI}, Proxy{}); err == nil {
 		t.Fatal("empty key should fail")
 	}
-	if _, err := New(Config{Kind: KindOpenAI, APIKey: "k"}, "socks5://127.0.0.1:1080"); err != nil {
+	if _, err := New(Config{Kind: KindOpenAI, APIKey: "k"}, Proxy{URL: "socks5://127.0.0.1:1080"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -181,7 +181,7 @@ func TestPing(t *testing.T) {
 		return &APIError{Status: 404, Body: "nf"}
 	})
 	defer srv.Close()
-	c, _ := New(Config{Kind: KindOpenAI, BaseURL: srv.URL + "/v1", APIKey: "k"}, "")
+	c, _ := New(Config{Kind: KindOpenAI, BaseURL: srv.URL + "/v1", APIKey: "k"}, Proxy{})
 	ctx := context.Background()
 	if r := c.Ping(ctx, "chatty"); r.State != "ok" || !strings.Contains(r.Message, "OK") {
 		t.Fatalf("chatty: %+v", r)
@@ -194,5 +194,36 @@ func TestPing(t *testing.T) {
 	}
 	if r := c.Ping(ctx, "ghost"); r.State != "fail" {
 		t.Fatalf("ghost: %+v", r)
+	}
+}
+
+func TestOpenAISize(t *testing.T) {
+	cases := []struct{ kind, model, in, size, q string }{
+		{KindOpenAI, "gpt-image-1", "1K", "1024x1024", ""},
+		{KindOpenAI, "gpt-image-1", "4K", "1024x1024", "high"},
+		{KindOpenAI, "dall-e-3", "2K", "1024x1024", "hd"},
+		{KindOpenAI, "gpt-image-1", "1024x1536", "1024x1536", ""},
+		{KindCustom, "flux-dev", "2K", "2048x2048", ""},
+	}
+	for _, c := range cases {
+		s, q := openAISize(c.kind, c.model, c.in)
+		if s != c.size || q != c.q {
+			t.Errorf("%s %s %s: got %s/%s want %s/%s", c.kind, c.model, c.in, s, q, c.size, c.q)
+		}
+	}
+	if imagenSize("imagen-4.0-generate-001", "4K") != "2K" || imagenSize("imagen-3.0-generate-002", "2K") != "" {
+		t.Error("imagenSize")
+	}
+}
+
+func TestSSHProxyNeedsAuth(t *testing.T) {
+	if _, err := New(Config{Kind: KindOpenAI, APIKey: "k"}, Proxy{URL: "ssh://root@example.com"}); err == nil {
+		t.Fatal("ssh proxy without password or key must fail")
+	}
+	if _, err := New(Config{Kind: KindOpenAI, APIKey: "k"}, Proxy{URL: "ssh://root@example.com:2222", SSHPassword: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Config{Kind: KindOpenAI, APIKey: "k"}, Proxy{URL: "ftp://x"}); err == nil {
+		t.Fatal("ftp proxy must fail")
 	}
 }

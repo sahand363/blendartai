@@ -56,11 +56,13 @@ type RunConfig struct {
 	SourceDir     string
 	Target        int
 	PricePerImage float64
-	MaxUSD        float64 // 0 = no spend guard
-	Prompt        string
-	DescribeModel string // label for the sidecar, e.g. "openai/gpt-4.1"
-	ImageModel    string
-	ImageSize     string
+	// PricePerDescribe is the estimated cost of one describe call.
+	PricePerDescribe float64
+	MaxUSD           float64 // 0 = no spend guard
+	Prompt           string
+	DescribeModel    string // label for the sidecar, e.g. "openai/gpt-4.1"
+	ImageModel       string
+	ImageSize        string
 	// TextOnly skips the image model: Target counts descriptions.
 	TextOnly bool
 	// Suffix is appended to every description.
@@ -407,7 +409,7 @@ func (r *Runner) loop(ctx context.Context, runID string, cfg RunConfig, eng Engi
 			r.finish(runID, "target_reached", "")
 			return
 		}
-		if !cfg.TextOnly && cfg.MaxUSD > 0 && cfg.PricePerImage > 0 && st.EstSpendUSD+cfg.PricePerImage > cfg.MaxUSD+1e-9 {
+		if next := cfg.stepCost(); cfg.MaxUSD > 0 && next > 0 && st.EstSpendUSD+next > cfg.MaxUSD+1e-9 {
 			r.finish(runID, "max_usd_reached", "")
 			return
 		}
@@ -503,7 +505,10 @@ func (r *Runner) doStep(ctx context.Context, runID string, step int, cfg RunConf
 	}
 	rec.Description, rec.Status = desc, "drawing"
 	_ = r.store.WriteStep(runID, rec)
-	r.update(runID, func(s *store.RunState) { s.Descriptions++ })
+	r.update(runID, func(s *store.RunState) {
+		s.Descriptions++
+		s.EstSpendUSD += cfg.PricePerDescribe
+	})
 	if err := store.WriteFileAtomic(filepath.Join(dir, "description.txt"), []byte(desc+"\n"), 0o644); err != nil {
 		return fail("save", err)
 	}
@@ -545,7 +550,7 @@ func (r *Runner) doStep(ctx context.Context, runID string, step int, cfg RunConf
 		Model:         cfg.ImageModel,
 		Size:          cfg.ImageSize,
 		Timestamp:     time.Now().UTC(),
-		EstCostUSD:    cfg.PricePerImage,
+		EstCostUSD:    cfg.PricePerImage + cfg.PricePerDescribe,
 	}
 	name, err := r.store.WriteImageAndMeta(dir, 1, out.data, out.mime, meta)
 	if err != nil {
@@ -570,6 +575,14 @@ func shortErr(err error) string {
 		s = s[:120] + "…"
 	}
 	return s
+}
+
+// stepCost is the estimated cost of the next step.
+func (c RunConfig) stepCost() float64 {
+	if c.TextOnly {
+		return c.PricePerDescribe
+	}
+	return c.PricePerDescribe + c.PricePerImage
 }
 
 // limits is the list of waits used on rate-limit errors.
@@ -689,7 +702,9 @@ func (r *Runner) finish(runID, reason, lastErr string) {
 
 // pairDeck deals (content, style) pairs of two different images in random
 // order: content from contents, style from styles. Every pair comes up once
-// before any repeats; then the deck is reshuffled.
+// before any repeats; then the deck is reshuffled. With a very large pool
+// (more than maxDeck pairs) the deck is not built: pairs are drawn at
+// random instead, so memory stays small.
 type pairDeck struct {
 	contents []string
 	styles   []string
@@ -697,8 +712,11 @@ type pairDeck struct {
 	deck     [][2]string
 }
 
+// maxDeck is the most pairs kept in memory at once.
+const maxDeck = 250_000
+
 func (d *pairDeck) all() [][2]string {
-	var out [][2]string
+	out := make([][2]string, 0, d.size())
 	for _, c := range d.contents {
 		for _, s := range d.styles {
 			if c != s {
@@ -709,9 +727,31 @@ func (d *pairDeck) all() [][2]string {
 	return out
 }
 
-func (d *pairDeck) size() int { return len(d.all()) }
+// size is the number of distinct pairs, worked out without listing them.
+func (d *pairDeck) size() int {
+	inStyles := make(map[string]bool, len(d.styles))
+	for _, s := range d.styles {
+		inStyles[s] = true
+	}
+	same := 0
+	for _, c := range d.contents {
+		if inStyles[c] {
+			same++
+		}
+	}
+	return len(d.contents)*len(d.styles) - same
+}
 
 func (d *pairDeck) next() [2]string {
+	if d.size() > maxDeck {
+		for {
+			c := d.contents[d.rng.Intn(len(d.contents))]
+			s := d.styles[d.rng.Intn(len(d.styles))]
+			if c != s {
+				return [2]string{c, s}
+			}
+		}
+	}
 	if len(d.deck) == 0 {
 		d.deck = d.all()
 		d.rng.Shuffle(len(d.deck), func(i, j int) { d.deck[i], d.deck[j] = d.deck[j], d.deck[i] })

@@ -16,6 +16,7 @@ import (
 	"github.com/sahand363/blendartai/internal/auth"
 	"github.com/sahand363/blendartai/internal/config"
 	"github.com/sahand363/blendartai/internal/runner"
+	"github.com/sahand363/blendartai/internal/sshproxy"
 	"github.com/sahand363/blendartai/internal/store"
 )
 
@@ -35,6 +36,7 @@ type Options struct {
 	TrustProxy bool // honour X-Forwarded-Proto / X-Forwarded-For (behind a reverse proxy)
 	SourcesDir string
 	StylesDir  string
+	DataDir    string
 }
 
 type Server struct {
@@ -117,6 +119,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/picked/zip", a(s.handlePickedZip))
 	mux.HandleFunc("GET /api/settings", a(s.handleGetSettings))
 	mux.HandleFunc("PUT /api/settings", a(s.handlePutSettings))
+	mux.HandleFunc("POST /api/proxy/test", a(s.handleProxyTest))
+	mux.HandleFunc("GET /api/backup", a(s.handleBackup))
+	mux.HandleFunc("POST /api/restore", a(s.handleRestore))
 
 	var h http.Handler = mux
 	if bp := s.opt.BasePath; bp != "" {
@@ -241,6 +246,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		"admin_exists": s.auth.HasAdmin(),
 		"logged_in":    logged,
 		"version":      s.opt.Version,
+		"https":        s.isHTTPS(r),
 	}
 	if logged {
 		out["username"] = s.auth.Username()
@@ -377,7 +383,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		}
 		set = next
 	}
-	eng, dLabel, iLabel, err := buildEngine(set)
+	eng, dLabel, iLabel, err := buildEngine(set, s.proxyFor(set))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -400,7 +406,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	}
 	rc := runner.RunConfig{
 		SourceDir: s.opt.SourcesDir, Target: set.TargetImages,
-		PricePerImage: set.PricePerImage, MaxUSD: set.MaxUSD,
+		PricePerImage: set.PricePerImage, PricePerDescribe: set.PricePerDescribe, MaxUSD: set.MaxUSD,
 		Prompt: set.DescribePrompt, DescribeModel: dLabel, ImageModel: iLabel, ImageSize: set.ImageSize,
 		TextOnly: set.TextOnly, Suffix: set.PromptSuffix,
 		StyleDir: s.opt.StylesDir, StyleFrom: set.StyleFrom,
@@ -703,8 +709,13 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		ImageSize      *string  `json:"image_size"`
 		TargetImages   *int     `json:"target_images"`
 		PricePerImage  *float64 `json:"price_per_image"`
+		PricePerDesc   *float64 `json:"price_per_describe"`
 		MaxUSD         *float64 `json:"max_usd"`
 		ProxyURL       *string  `json:"proxy_url"`
+		// SSH proxy secrets: nil keeps what is saved, "" clears it.
+		SSHPassword *string `json:"ssh_password"`
+		SSHKey      *string `json:"ssh_key"`
+		SSHHostKey  *string `json:"ssh_host_key"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -743,11 +754,29 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		if req.MaxUSD != nil {
 			c.MaxUSD = *req.MaxUSD
 		}
+		if req.PricePerDesc != nil {
+			c.PricePerDescribe = *req.PricePerDesc
+		}
 		if req.ProxyURL != nil {
+			if strings.TrimSpace(*req.ProxyURL) != c.ProxyURL {
+				c.SSHHostKey = "" // a new server shows a new key
+			}
 			c.ProxyURL = *req.ProxyURL
+		}
+		if req.SSHPassword != nil {
+			c.SSHPassword = *req.SSHPassword
+		}
+		if req.SSHKey != nil {
+			c.SSHKey = strings.TrimSpace(*req.SSHKey)
+		}
+		if req.SSHHostKey != nil {
+			c.SSHHostKey = strings.TrimSpace(*req.SSHHostKey)
 		}
 		return nil
 	})
+	if req.ProxyURL != nil || req.SSHPassword != nil || req.SSHKey != nil || req.SSHHostKey != nil {
+		sshproxy.Close() // reconnect with the new settings on the next call
+	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

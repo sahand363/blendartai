@@ -9,6 +9,11 @@
 //	blendartai-server reset-password   set the admin login (asks on stdin)
 //	blendartai-server setup-code       print the one-time setup code, if any
 //	blendartai-server info             print login user, key state, setup code
+//	blendartai-server backup FILE.zip [--no-settings] [--no-keys]
+//	                                   write a backup of runs, images, descriptions,
+//	                                   sources, styles and settings
+//	blendartai-server restore FILE.zip [--settings] [--overwrite]
+//	                                   bring a backup in (adds missing files)
 //	blendartai-server version
 //
 // The SSH menu (sudo blendartai) wraps these.
@@ -29,6 +34,7 @@ import (
 	"time"
 
 	"github.com/sahand363/blendartai/internal/auth"
+	"github.com/sahand363/blendartai/internal/backup"
 	"github.com/sahand363/blendartai/internal/config"
 	"github.com/sahand363/blendartai/internal/runner"
 	"github.com/sahand363/blendartai/internal/store"
@@ -56,8 +62,12 @@ func main() {
 		err = printSetupCode()
 	case "info":
 		err = info()
+	case "backup":
+		err = backupCmd(os.Args[2:])
+	case "restore":
+		err = restoreCmd(os.Args[2:])
 	case "help", "-h", "--help":
-		fmt.Println("usage: blendartai-server [serve|reset-password|setup-code|info|version]")
+		fmt.Println("usage: blendartai-server [serve|reset-password|setup-code|info|backup FILE|restore FILE|version]")
 	default:
 		err = fmt.Errorf("unknown command %q", cmd)
 	}
@@ -105,6 +115,9 @@ func serve() error {
 	if err != nil {
 		return err
 	}
+	if n := st.MarkInterrupted(); n > 0 {
+		logger.Warn("closed runs that were cut off by the last shutdown", "runs", n)
+	}
 
 	run := runner.New(st, logger)
 	srv := web.New(web.Options{
@@ -113,6 +126,7 @@ func serve() error {
 		TrustProxy: env.SSLMode == config.SSLProxy || isLoopback(env.Bind),
 		SourcesDir: env.SourcesDir(),
 		StylesDir:  env.StylesDir(),
+		DataDir:    env.DataDir,
 	}, authStore, settings, run, st, logger)
 
 	httpServer := &http.Server{
@@ -260,5 +274,85 @@ func info() error {
 	fmt.Println("Describe:     ", model(set.DescribeModel))
 	fmt.Println("Image:        ", model(set.ImageModel), set.ImageSize)
 	fmt.Println("Target:       ", set.TargetImages, "images per run")
+	return nil
+}
+
+func backupCmd(args []string) error {
+	var file string
+	opt := backup.ExportOptions{Version: version, Settings: true, Keys: true}
+	for _, a := range args {
+		switch a {
+		case "--no-settings":
+			opt.Settings = false
+		case "--no-keys":
+			opt.Keys = false
+		default:
+			if strings.HasPrefix(a, "-") {
+				return fmt.Errorf("unknown option %s", a)
+			}
+			file = a
+		}
+	}
+	if file == "" {
+		file = "blendartai-backup-" + time.Now().Format("20060102-150405") + ".zip"
+	}
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	m, err := backup.Export(f, dataDir(), opt)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(file)
+		return err
+	}
+	fi, _ := os.Stat(file)
+	fmt.Printf("Backup written: %s (%d files, %.1f MB)\n", file, m.Files, float64(fi.Size())/(1<<20))
+	if opt.Settings && opt.Keys {
+		fmt.Println("It holds your API keys: keep it private.")
+	}
+	return nil
+}
+
+func restoreCmd(args []string) error {
+	var file string
+	opt := backup.ImportOptions{}
+	for _, a := range args {
+		switch a {
+		case "--settings":
+			opt.Settings = true
+		case "--overwrite":
+			opt.Overwrite = true
+		default:
+			if strings.HasPrefix(a, "-") {
+				return fmt.Errorf("unknown option %s", a)
+			}
+			file = a
+		}
+	}
+	if file == "" {
+		return errors.New("usage: restore FILE.zip [--settings] [--overwrite]")
+	}
+	d := dataDir()
+	if opt.Settings {
+		ss, err := config.OpenSettings(d)
+		if err != nil {
+			return err
+		}
+		opt.WriteSettings = func(raw []byte) error { _, err := ss.Replace(raw); return err }
+	}
+	res, err := backup.Import(file, d, opt)
+	if err != nil {
+		return err
+	}
+	if st, err := store.New(d); err == nil {
+		st.MarkInterrupted()
+	}
+	fmt.Printf("Restored %d runs: %d files added, %d replaced, %d already there.\n", res.Runs, res.Added, res.Replaced, res.Skipped)
+	if res.Settings {
+		fmt.Println("Settings replaced.")
+	}
 	return nil
 }

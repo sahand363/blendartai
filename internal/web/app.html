@@ -129,6 +129,7 @@ code{background:#10131a;padding:2px 6px;border-radius:6px}
       <p class="muted" style="font-size:12px;margin-bottom:0">Forgot it? Reset from <code>sudo blendartai</code>.</p>
     </div>
     <div class="err" id="a-err"></div>
+    <p class="hidden" id="a-http" style="font-size:12px;color:var(--warn);margin-bottom:0">This connection is not encrypted: your password travels in plain text. Turn on HTTPS with <code>sudo blendartai</code>, option 7 (SSL / domain).</p>
   </div>
 </div>
 
@@ -289,7 +290,10 @@ code{background:#10131a;padding:2px 6px;border-radius:6px}
       </div>
       <div class="row">
         <div><label>Price per image, USD (for the estimate)</label><input id="k-price" type="number" step="0.0001" min="0"></div>
-        <div><label>Max USD per run (0 = off)</label><input id="k-usd" type="number" step="0.01" min="0"></div>
+        <div><label>Price per description, USD (for the estimate)</label><input id="k-dprice" type="number" step="0.0001" min="0"></div>
+      </div>
+      <div class="row">
+        <div><label>Max USD per run (0 = off, counts images and descriptions)</label><input id="k-usd" type="number" step="0.01" min="0"></div>
       </div>
       <div class="row">
         <div><label>Style image comes from</label><select id="k-stylefrom"><option value="styles">Styles only</option><option value="sources">Sources only</option><option value="both">Styles and Sources</option></select></div>
@@ -299,7 +303,18 @@ code{background:#10131a;padding:2px 6px;border-radius:6px}
         <div><label>On a rate limit, wait (seconds) then retry</label><input id="k-lwait" type="number" min="5" max="3600"></div>
         <div><label>Retries before the run stops (0 = stop at once)</label><input id="k-lret" type="number" min="0" max="100"></div>
       </div>
-      <label>Outbound proxy for AI calls (optional: http://, https:// or socks5://)</label><input id="k-proxy" placeholder="socks5://127.0.0.1:1080">
+      <h3 style="margin:22px 0 0">Proxy for AI calls</h3>
+      <p class="muted" style="font-size:12px;margin:6px 0 0">Leave empty to connect directly. To send the calls through another server you can log in to with SSH, write <code>ssh://user@server-ip:22</code> and give its password or private key: nothing needs to be installed on that server. <code>http://</code>, <code>https://</code> and <code>socks5://</code> proxies work too.</p>
+      <label>Proxy</label><input id="k-proxy" placeholder="ssh://root@203.0.113.10:22  or  socks5://127.0.0.1:1080" autocomplete="off">
+      <div id="k-ssh" class="hidden">
+        <label>SSH password (or the key's passphrase) <span class="muted" id="k-sshpw-s"></span></label><input id="k-sshpw" type="password" autocomplete="new-password" placeholder="leave empty to keep the saved one">
+        <label>SSH private key, optional (paste the whole key) <span class="muted" id="k-sshkey-s"></span></label>
+        <textarea id="k-sshkey" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----  (leave empty to keep the saved one)" style="width:100%;background:#10131a;border:1px solid var(--line);border-radius:9px;padding:9px 11px;color:var(--text);font:inherit;resize:vertical"></textarea>
+        <div class="row" style="margin-top:6px"><button id="k-sshclear">Remove saved password and key</button></div>
+        <label>Server fingerprint (saved on the first connection, checked after)</label>
+        <div class="row"><input id="k-hostkey" readonly placeholder="not connected yet"><button id="k-hostkey-x">Forget</button></div>
+      </div>
+      <div class="row" style="margin-top:10px"><button id="k-ptest">Save and test proxy</button><span class="muted" id="k-pmsg" style="font-size:12px"></span></div>
       <div style="margin-top:16px"><button class="primary" id="k-save">Save</button></div>
       <div class="err" id="k-err"></div>
     </div>
@@ -310,6 +325,20 @@ code{background:#10131a;padding:2px 6px;border-radius:6px}
         <label>New password (10+ characters)</label><input id="pw-new" type="password" autocomplete="new-password">
         <div style="margin-top:16px"><button id="pw-go">Change password</button></div>
         <div class="err" id="pw-err"></div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h3 style="margin-top:0">Backup and move to another server</h3>
+        <p class="muted" style="font-size:12px;margin-top:0">One zip with every run (images, descriptions, logs), Picked, Sources and Styles. Your login is not included: the other server keeps its own.</p>
+        <label class="sw"><input type="checkbox" id="b-set" checked><i></i><span>Include settings (providers, prompts, proxy)</span></label>
+        <label class="sw"><input type="checkbox" id="b-keys"><i></i><span>Include API keys and SSH secrets (keep the file private)</span></label>
+        <div style="margin-top:12px"><button class="primary" id="b-dl">Download backup</button></div>
+        <h4 style="margin:22px 0 4px">Restore a backup</h4>
+        <p class="muted" style="font-size:12px;margin-top:0">Adds what is missing; nothing here is deleted. Very large backups are faster over SSH: <code>sudo blendartai</code>, Backup / restore.</p>
+        <input type="file" id="r-file" accept=".zip,application/zip">
+        <label class="sw"><input type="checkbox" id="r-set"><i></i><span>Also replace settings with the ones in the backup</span></label>
+        <label class="sw"><input type="checkbox" id="r-over"><i></i><span>Replace files that already exist</span></label>
+        <div class="row" style="margin-top:12px"><button id="r-go">Restore</button><span class="muted" id="r-msg" style="font-size:12px"></span></div>
+        <div class="err" id="r-err"></div>
       </div>
     </div>
   </div>
@@ -362,6 +391,7 @@ async function boot() {
   catch (e) { $("a-err").textContent = "Cannot reach the server."; show("auth"); return; }
   if (s.logged_in) { show("app"); tab(location.hash.slice(1) || "dash"); return; }
   show("auth");
+  $("a-http").classList.toggle("hidden", !!s.https || ["localhost", "127.0.0.1"].includes(location.hostname));
   $("setup-box").classList.toggle("hidden", s.admin_exists);
   $("login-box").classList.toggle("hidden", !s.admin_exists);
 }
@@ -413,7 +443,6 @@ function renderImgsToggle() {
   const on = $("d-imgs").checked;
   $("d-imgs-s").textContent = on ? "describe, then draw each one" : "off: descriptions only, nothing is drawn or billed for images";
   $("d-target-l").textContent = on ? "Images to make" : "Descriptions to make";
-  $("d-usd").disabled = !on;
   const ready = s.describe_model.provider_id && (!on || s.image_model.provider_id);
   $("d-hint").textContent = !ready ? (on ? "Pick a describe model and an image model in Models first." : "Pick a describe model in Models first.")
     : on ? "Each step: a source and a style from " + STYLE_TXT[s.style_from] + ", " + refLabel(s, s.describe_model) + " writes the first in the style of the second, then " + refLabel(s, s.image_model) + " draws it."
@@ -799,14 +828,56 @@ async function loadSettings() {
   $("k-price").value = s.price_per_image; $("k-usd").value = s.max_usd; $("k-proxy").value = s.proxy_url || "";
   $("k-stylefrom").value = s.style_from; $("k-delay").value = s.step_delay_sec; $("k-lwait").value = s.limit_wait_sec; $("k-lret").value = s.limit_retries;
   $("k-suffix").value = s.prompt_suffix || "";
+  $("k-dprice").value = s.price_per_describe || 0;
+  $("k-sshpw").value = ""; $("k-sshkey").value = "";
+  $("k-sshpw-s").textContent = s.has_ssh_password ? "(saved)" : "";
+  $("k-sshkey-s").textContent = s.has_ssh_key ? "(saved)" : "";
+  $("k-hostkey").value = s.ssh_host_key || "";
+  syncProxy();
 }
+function syncProxy() { $("k-ssh").classList.toggle("hidden", !/^ssh:\/\//i.test($("k-proxy").value.trim())); }
+$("k-proxy").addEventListener("input", syncProxy);
+function settingsBody() {
+  const b = {describe_prompt: $("k-prompt").value, prompt_suffix: $("k-suffix").value, image_size: $("k-size").value, target_images: +$("k-target").value,
+    price_per_image: +$("k-price").value, price_per_describe: +$("k-dprice").value, max_usd: +$("k-usd").value, proxy_url: $("k-proxy").value.trim(),
+    style_from: $("k-stylefrom").value, step_delay_sec: +$("k-delay").value, limit_wait_sec: +$("k-lwait").value, limit_retries: +$("k-lret").value};
+  if ($("k-sshpw").value) b.ssh_password = $("k-sshpw").value;
+  if ($("k-sshkey").value.trim()) b.ssh_key = $("k-sshkey").value;
+  return b;
+}
+$("k-sshclear").onclick = async () => { if (!confirm("Remove the saved SSH password and key?")) return;
+  try { await api("/api/settings", {method: "PUT", json: {ssh_password: "", ssh_key: ""}}); toast("Removed"); loadSettings(); } catch (e) { $("k-err").textContent = e.message; } };
+$("k-hostkey-x").onclick = async () => {
+  try { await api("/api/settings", {method: "PUT", json: {ssh_host_key: ""}}); toast("The next connection saves the new fingerprint"); loadSettings(); } catch (e) { $("k-err").textContent = e.message; } };
+$("k-ptest").onclick = async () => {
+  $("k-err").textContent = ""; $("k-pmsg").textContent = "testing…";
+  try { await api("/api/settings", {method: "PUT", json: settingsBody()});
+    const r = await api("/api/proxy/test", {method: "POST"});
+    $("k-pmsg").innerHTML = r.ok ? '<span class="ok">' + (r.direct ? "Direct, no proxy" : "Works") + ": AI providers see " + esc(r.ip) + "</span> (" + r.latency_ms + " ms)" : '<span style="color:var(--bad)">' + esc(r.error) + "</span>";
+    const keep = $("k-pmsg").innerHTML; await loadSettings(); $("k-pmsg").innerHTML = keep;
+  } catch (e) { $("k-pmsg").textContent = ""; $("k-err").textContent = e.message; } };
+$("b-set").onchange = () => { $("b-keys").disabled = !$("b-set").checked; if (!$("b-set").checked) $("b-keys").checked = false; };
+$("b-dl").onclick = () => { location.href = BASE + "/api/backup?settings=" + ($("b-set").checked ? 1 : 0) + "&keys=" + ($("b-keys").checked ? 1 : 0); };
+$("r-go").onclick = () => {
+  const f = $("r-file").files[0]; $("r-err").textContent = "";
+  if (!f) { $("r-err").textContent = "Pick a backup .zip first."; return; }
+  const x = new XMLHttpRequest();
+  x.open("POST", BASE + "/api/restore?settings=" + ($("r-set").checked ? 1 : 0) + "&overwrite=" + ($("r-over").checked ? 1 : 0));
+  x.setRequestHeader("X-Blendartai", "1"); x.setRequestHeader("Content-Type", "application/zip"); x.withCredentials = true;
+  $("r-go").disabled = true;
+  x.upload.onprogress = e => { if (e.lengthComputable) $("r-msg").textContent = "uploading " + Math.round(e.loaded * 100 / e.total) + "%"; };
+  x.upload.onload = () => { $("r-msg").textContent = "unpacking…"; };
+  x.onloadend = () => { $("r-go").disabled = false;
+    let d = {}; try { d = JSON.parse(x.responseText); } catch (_) {}
+    if (x.status === 200) { $("r-msg").innerHTML = '<span class="ok">Restored ' + d.runs + " runs: " + d.added + " files added, " + d.replaced + " replaced, " + d.skipped + " already there" + (d.settings ? ", settings replaced" : "") + ".</span>"; $("r-file").value = ""; loadSettings(); }
+    else { $("r-msg").textContent = ""; $("r-err").textContent = d.error || ("HTTP " + x.status); } };
+  x.send(f);
+};
 $("k-prompt-reset").onclick = () => { if (lastSet) $("k-prompt").value = lastSet.default_prompt; };
 $("k-suffix-reset").onclick = () => { if (lastSet) $("k-suffix").value = lastSet.default_suffix; };
 $("k-save").onclick = async () => {
   $("k-err").textContent = "";
-  try { await api("/api/settings", {method: "PUT", json: {describe_prompt: $("k-prompt").value, prompt_suffix: $("k-suffix").value, image_size: $("k-size").value, target_images: +$("k-target").value,
-    price_per_image: +$("k-price").value, max_usd: +$("k-usd").value, proxy_url: $("k-proxy").value,
-    style_from: $("k-stylefrom").value, step_delay_sec: +$("k-delay").value, limit_wait_sec: +$("k-lwait").value, limit_retries: +$("k-lret").value}}); toast("Saved"); loadSettings(); }
+  try { await api("/api/settings", {method: "PUT", json: settingsBody()}); toast("Saved"); loadSettings(); }
   catch (e) { $("k-err").textContent = e.message; }
 };
 $("pw-go").onclick = async () => { $("pw-err").textContent = "";

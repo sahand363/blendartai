@@ -326,18 +326,6 @@ func hashToken(tok string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// HashToken is exported for the API token, which is stored the same way.
-func HashToken(tok string) string { return hashToken(tok) }
-
-// TokenMatches compares a presented token with a stored sha256 hex hash in
-// constant time.
-func TokenMatches(token, storedHash string) bool {
-	if token == "" || storedHash == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(hashToken(token)), []byte(storedHash)) == 1
-}
-
 func randomHex(n int) string {
 	b := make([]byte, n)
 	if _, err := rand.Read(b); err != nil {
@@ -345,9 +333,6 @@ func randomHex(n int) string {
 	}
 	return hex.EncodeToString(b)
 }
-
-// NewAPIToken returns a fresh random API token.
-func NewAPIToken() string { return "bat_" + randomHex(24) }
 
 func randomCode(n int) string {
 	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // no 0/O/1/I

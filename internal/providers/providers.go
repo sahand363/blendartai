@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sahand363/blendartai/internal/imageprep"
+	"github.com/sahand363/blendartai/internal/sshproxy"
 )
 
 const (
@@ -113,8 +115,59 @@ type Client struct {
 	http *http.Client
 }
 
-// New makes a client. proxyURL may be "" or http(s):// or socks5://.
-func New(cfg Config, proxyURL string) (*Client, error) {
+// Proxy is how AI calls leave this server. URL may be empty (direct),
+// http(s)://, socks5:// or ssh://user@host:port. For ssh:// the password,
+// private key and remembered host key come from the other fields.
+type Proxy struct {
+	URL         string
+	SSHPassword string
+	SSHKey      string
+	SSHHostKey  string
+	// OnHostKey is told the SSH server's fingerprint on the first connect.
+	OnHostKey func(fingerprint string)
+}
+
+// Transport builds the HTTP transport for a proxy setting.
+func (p Proxy) Transport() (*http.Transport, error) {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	raw := strings.TrimSpace(p.URL)
+	if raw == "" {
+		return tr, nil
+	}
+	if sshproxy.IsSSH(raw) {
+		c, err := sshproxy.Parse(raw)
+		if err != nil {
+			return nil, err
+		}
+		if p.SSHPassword != "" {
+			c.Password = p.SSHPassword
+		}
+		c.Key, c.HostKey, c.OnHostKey = p.SSHKey, p.SSHHostKey, p.OnHostKey
+		if c.Password == "" && strings.TrimSpace(c.Key) == "" {
+			return nil, errors.New("SSH proxy needs a password or a private key (Settings)")
+		}
+		tr.Proxy = nil
+		tr.DialContext = sshproxy.DialContext(c)
+		return tr, nil
+	}
+	pu, err := url.Parse(raw)
+	if err != nil || pu.Host == "" {
+		return nil, fmt.Errorf("bad proxy URL %q", raw)
+	}
+	switch pu.Scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("proxy must start with http://, https://, socks5:// or ssh://")
+	}
+	if pu.Scheme == "socks5h" {
+		pu.Scheme = "socks5" // Go's SOCKS5 already resolves names on the proxy
+	}
+	tr.Proxy = http.ProxyURL(pu)
+	return tr, nil
+}
+
+// New makes a client.
+func New(cfg Config, proxy Proxy) (*Client, error) {
 	if !validKind(cfg.Kind) {
 		return nil, fmt.Errorf("unknown provider kind %q", cfg.Kind)
 	}
@@ -131,15 +184,40 @@ func New(cfg Config, proxyURL string) (*Client, error) {
 	if u, err := url.Parse(base); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return nil, fmt.Errorf("bad base URL %q", base)
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	if proxyURL = strings.TrimSpace(proxyURL); proxyURL != "" {
-		pu, err := url.Parse(proxyURL)
-		if err != nil || pu.Host == "" {
-			return nil, fmt.Errorf("bad proxy URL %q", proxyURL)
-		}
-		tr.Proxy = http.ProxyURL(pu)
+	tr, err := proxy.Transport()
+	if err != nil {
+		return nil, err
 	}
 	return &Client{cfg: cfg, base: base, http: &http.Client{Transport: tr, Timeout: 5 * time.Minute}}, nil
+}
+
+// ProxyCheck asks a public "what is my IP" service through the proxy, so
+// the panel can show which address the AI providers will see.
+func ProxyCheck(ctx context.Context, p Proxy) (string, error) {
+	tr, err := p.Transport()
+	if err != nil {
+		return "", err
+	}
+	hc := &http.Client{Transport: tr, Timeout: 30 * time.Second}
+	defer tr.CloseIdleConnections()
+	var lastErr error
+	for _, u := range []string{"https://api.ipify.org", "https://ifconfig.me/ip", "https://icanhazip.com"} {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		req.Header.Set("User-Agent", "curl/8")
+		resp, err := hc.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
+		resp.Body.Close()
+		ip := strings.TrimSpace(string(b))
+		if resp.StatusCode == 200 && net.ParseIP(ip) != nil {
+			return ip, nil
+		}
+		lastErr = fmt.Errorf("%s answered HTTP %d", u, resp.StatusCode)
+	}
+	return "", lastErr
 }
 
 func validKind(k string) bool {
@@ -387,7 +465,11 @@ func (c *Client) GenerateImage(ctx context.Context, model, prompt, size string) 
 					Mime  string `json:"mimeType"`
 				} `json:"predictions"`
 			}
-			body := map[string]any{"instances": []map[string]string{{"prompt": prompt}}, "parameters": map[string]any{"sampleCount": 1}}
+			params := map[string]any{"sampleCount": 1}
+			if is := imagenSize(model, size); is != "" {
+				params["sampleImageSize"] = is
+			}
+			body := map[string]any{"instances": []map[string]string{{"prompt": prompt}}, "parameters": params}
 			if err := c.do(ctx, http.MethodPost, "/models/"+url.PathEscape(model)+":predict", body, &out); err != nil {
 				return nil, "", err
 			}
@@ -424,7 +506,11 @@ func (c *Client) GenerateImage(ctx context.Context, model, prompt, size string) 
 		}
 		return nil, "", errors.New("no image in the answer (it may have been filtered)")
 	default:
-		body := map[string]any{"model": model, "prompt": prompt, "n": 1, "size": openAISize(size)}
+		sz, quality := openAISize(c.cfg.Kind, model, size)
+		body := map[string]any{"model": model, "prompt": prompt, "n": 1, "size": sz}
+		if quality != "" {
+			body["quality"] = quality
+		}
 		if strings.HasPrefix(model, "dall-e") {
 			body["response_format"] = "b64_json"
 		}
@@ -482,18 +568,56 @@ func geminiSize(s string) string {
 	return ""
 }
 
-func openAISize(s string) string {
+// imagenSize maps 1K/2K/4K to Imagen 4's sampleImageSize (1K or 2K).
+// Older Imagen models do not take the parameter, so it is left out.
+func imagenSize(model, s string) string {
+	if !strings.Contains(strings.ToLower(model), "imagen-4") {
+		return ""
+	}
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "1K":
+		return "1K"
+	case "2K", "4K":
+		return "2K"
+	}
+	return ""
+}
+
+// openAISize turns the size setting into a size (and, where it helps, a
+// quality) the model accepts. 1K/2K/4K describe detail, not shape, so the
+// official models stay square: gpt-image models only take 1024x1024,
+// 1536x1024, 1024x1536 or auto, and DALL-E 3 only 1024x1024, 1792x1024 or
+// 1024x1792. A WxH value is always sent as written. Custom
+// (OpenAI-compatible) servers get the full square size.
+func openAISize(kind, model, s string) (size, quality string) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if strings.Contains(s, "x") {
-		return s
+		return s, ""
 	}
-	switch s {
-	case "2k":
-		return "1536x1024"
-	case "4k":
-		return "1792x1024"
+	m := strings.ToLower(model)
+	big := s == "2k" || s == "4k"
+	switch {
+	case strings.HasPrefix(m, "gpt-image") || strings.HasPrefix(m, "chatgpt-image"):
+		if big {
+			return "1024x1024", "high"
+		}
+		return "1024x1024", ""
+	case strings.HasPrefix(m, "dall-e-3"):
+		if big {
+			return "1024x1024", "hd"
+		}
+		return "1024x1024", ""
+	case strings.HasPrefix(m, "dall-e"):
+		return "1024x1024", ""
+	case kind == KindCustom:
+		switch s {
+		case "2k":
+			return "2048x2048", ""
+		case "4k":
+			return "4096x4096", ""
+		}
 	}
-	return "1024x1024"
+	return "1024x1024", ""
 }
 
 func orDefault(v, d string) string {

@@ -198,8 +198,20 @@ type Settings struct {
 	// Optional spend guard: PricePerImage > 0 and MaxUSD > 0 stop the run
 	// when the estimate reaches MaxUSD.
 	PricePerImage float64 `json:"price_per_image"`
-	MaxUSD        float64 `json:"max_usd"`
-	ProxyURL      string  `json:"proxy_url,omitempty"` // outbound http(s):// or socks5://
+	// PricePerDescribe is the estimated cost of one describe call (two
+	// images in, one paragraph out). It counts toward MaxUSD too, also when
+	// images are off.
+	PricePerDescribe float64 `json:"price_per_describe"`
+	MaxUSD           float64 `json:"max_usd"`
+	// ProxyURL is where AI calls go out: empty (direct), http(s)://,
+	// socks5:// or ssh://user@host:port (an SSH server used as a tunnel).
+	ProxyURL string `json:"proxy_url,omitempty"`
+	// SSH proxy secrets: a password (or the key's passphrase) and/or a
+	// private key. SSHHostKey is the server's fingerprint, saved on the
+	// first connection and checked after that.
+	SSHPassword string `json:"ssh_password,omitempty"`
+	SSHKey      string `json:"ssh_key,omitempty"`
+	SSHHostKey  string `json:"ssh_host_key,omitempty"`
 }
 
 func DefaultSettings() Settings {
@@ -243,6 +255,10 @@ func (s *Settings) Validate() error {
 		return errors.New("target images must be 1 to 10000")
 	case s.PricePerImage < 0 || s.PricePerImage > 10:
 		return errors.New("price per image must be between 0 and 10")
+	case s.PricePerDescribe < 0 || s.PricePerDescribe > 10:
+		return errors.New("price per description must be between 0 and 10")
+	case len(s.SSHKey) > 32<<10:
+		return errors.New("SSH key is too long")
 	case s.MaxUSD < 0 || s.MaxUSD > 10000:
 		return errors.New("max USD must be between 0 and 10000")
 	case s.StepDelaySec < 0 || s.StepDelaySec > 3600:
@@ -256,8 +272,14 @@ func (s *Settings) Validate() error {
 	case len(s.DescribePrompt) > 8000:
 		return errors.New("describe prompt is too long")
 	}
-	if s.ProxyURL != "" && !(strings.HasPrefix(s.ProxyURL, "http://") || strings.HasPrefix(s.ProxyURL, "https://") || strings.HasPrefix(s.ProxyURL, "socks5://")) {
-		return errors.New("proxy must start with http://, https:// or socks5://")
+	if s.ProxyURL != "" {
+		ok := false
+		for _, p := range []string{"http://", "https://", "socks5://", "socks5h://", "ssh://"} {
+			ok = ok || strings.HasPrefix(strings.ToLower(s.ProxyURL), p)
+		}
+		if !ok {
+			return errors.New("proxy must start with http://, https://, socks5:// or ssh://")
+		}
 	}
 	ids := map[string]bool{}
 	for _, p := range s.Providers {
@@ -276,8 +298,8 @@ func (s *Settings) Validate() error {
 }
 
 // SettingsStore keeps settings.json in sync. It re-reads the file when it
-// changes on disk, so `blendartai set-key` from the menu takes effect without
-// a restart.
+// changes on disk, so a restore from the SSH menu takes effect without a
+// restart.
 type SettingsStore struct {
 	path string
 	mu   sync.Mutex
@@ -352,6 +374,16 @@ func (s *SettingsStore) Update(fn func(*Settings) error) (Settings, error) {
 		s.mod = fi.ModTime().UnixNano()
 	}
 	return next, nil
+}
+
+// Replace loads a whole settings.json (from a backup), validates it and
+// saves it.
+func (s *SettingsStore) Replace(raw []byte) (Settings, error) {
+	next := DefaultSettings()
+	if err := json.Unmarshal(raw, &next); err != nil {
+		return Settings{}, fmt.Errorf("bad settings.json: %w", err)
+	}
+	return s.Update(func(c *Settings) error { *c = next; return nil })
 }
 
 func (s *SettingsStore) save(v Settings) error {

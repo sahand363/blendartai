@@ -9,6 +9,7 @@ ETC=/etc/blendartai
 ENVF=$ETC/blendartai.env
 UNIT=/etc/systemd/system/blendartai.service
 SVC=blendartai
+SVC_USER=blendartai
 
 c_ok=$'\e[32m'; c_warn=$'\e[33m'; c_err=$'\e[31m'; c_b=$'\e[1m'; c_d=$'\e[2m'; c_0=$'\e[0m'
 
@@ -19,7 +20,17 @@ getenv() { grep -E "^$1=" "$ENVF" | tail -1 | cut -d= -f2-; }
 setenv() {
   if grep -qE "^$1=" "$ENVF"; then sed -i "s|^$1=.*|$1=${2//|/\\|}|" "$ENVF"; else echo "$1=$2" >> "$ENVF"; fi
 }
-srv() { set -a; . "$ENVF"; set +a; "$BIN" "$@"; }
+# srv runs the server binary as the service user, so files it writes
+# (auth.json, the setup code) stay readable by the panel.
+srv() {
+  ( set -a; . "$ENVF"; set +a
+    if id -u "$SVC_USER" >/dev/null 2>&1 && command -v setpriv >/dev/null; then
+      exec setpriv --reuid="$SVC_USER" --regid="$SVC_USER" --init-groups "$BIN" "$@"
+    fi
+    exec "$BIN" "$@" )
+}
+datadir() { local d; d=$(getenv BLENDARTAI_DATA); echo "${d:-/var/lib/blendartai}"; }
+fixown() { id -u "$SVC_USER" >/dev/null 2>&1 && chown -R "$SVC_USER:$SVC_USER" "$(datadir)"; }
 pause() { read -r -p "Press Enter to go back…" _ </dev/tty || true; }
 port_busy() { ss -Hltn "sport = :$1" 2>/dev/null | grep -q .; }
 port_owner() { ss -Hltnp "sport = :$1" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1; }
@@ -106,6 +117,44 @@ ssl_menu() {
   echo "Panel: $(panel_url)"
 }
 
+# Backups are written and read as root, so any path works (/root, /tmp…).
+do_backup() {
+  local f="${1:-}" opts=()
+  if [ -z "$f" ]; then
+    f="/root/blendartai-backup-$(date +%Y%m%d-%H%M%S).zip"
+    read -r -p "Save to [$f]: " a </dev/tty; f=${a:-$f}
+    read -r -p "Include API keys and SSH secrets? [Y/n]: " a </dev/tty; [[ "$a" =~ ^[Nn] ]] && opts+=(--no-keys)
+  fi
+  ( set -a; . "$ENVF"; set +a; "$BIN" backup "$f" "${opts[@]}" ) || return
+  chmod 600 "$f"
+  echo "Copy it to the new server, for example:"
+  echo "  scp $f root@NEW-SERVER:/root/"
+  echo "then there: sudo blendartai restore /root/$(basename "$f")"
+}
+
+do_restore() {
+  local f="${1:-}" opts=() a
+  if [ -z "$f" ]; then read -r -p "Backup file (.zip): " f </dev/tty; fi
+  [ -f "$f" ] || { echo "File not found: $f"; return; }
+  shift 2>/dev/null || true
+  if [ $# -gt 0 ]; then opts=("$@"); else
+    read -r -p "Also replace settings (providers, keys, prompts, proxy)? [y/N]: " a </dev/tty; [[ "$a" =~ ^[Yy] ]] && opts+=(--settings)
+    read -r -p "Replace files that already exist? [y/N]: " a </dev/tty; [[ "$a" =~ ^[Yy] ]] && opts+=(--overwrite)
+  fi
+  local was=0; systemctl is-active --quiet $SVC && was=1 && systemctl stop $SVC
+  ( set -a; . "$ENVF"; set +a; "$BIN" restore "$f" "${opts[@]}" )
+  fixown
+  [ $was = 1 ] && systemctl start $SVC && echo "Panel started again."
+}
+
+backup_menu() {
+  echo "1) Make a backup"
+  echo "2) Restore a backup"
+  echo "0) Back"
+  local c; read -r -p "Choose: " c </dev/tty
+  case "$c" in 1) do_backup ;; 2) do_restore ;; esac
+}
+
 update() {
   local tmp; tmp=$(mktemp)
   curl -fsSL -o "$tmp" "https://raw.githubusercontent.com/$REPO/main/scripts/install.sh" || { echo "Download failed."; rm -f "$tmp"; return; }
@@ -128,7 +177,7 @@ uninstall() {
   read -r -p "Also delete your images, providers and keys in $data? [y/N]: " d </dev/tty
   systemctl disable --now $SVC >/dev/null 2>&1
   rm -f "$UNIT" "$BIN" "$BIN.prev" "$MENU.prev"; systemctl daemon-reload
-  [[ "$d" =~ ^[Yy] ]] && rm -rf "$data" "$ETC" && echo "Data deleted." || echo "Data kept in $data."
+  if [[ "$d" =~ ^[Yy] ]]; then rm -rf "$data" "$ETC"; userdel "$SVC_USER" >/dev/null 2>&1; echo "Data deleted."; else echo "Data kept in $data."; fi
   rm -f "$MENU"; echo "Blendartai removed."; exit 0
 }
 
@@ -146,9 +195,11 @@ case "${1:-}" in
   update) shift; update "$@"; exit ;;
   rollback) rollback; exit ;;
   reset-password) reset_pw; exit ;;
+  backup) shift; do_backup "$@"; exit ;;
+  restore) shift; do_restore "$@"; exit ;;
   version) "$BIN" version; exit ;;
   "") ;;
-  *) echo "usage: sudo blendartai [info|start|stop|restart|status|logs|update|rollback|reset-password|version]"; exit 1 ;;
+  *) echo "usage: sudo blendartai [info|start|stop|restart|status|logs|update|rollback|reset-password|backup [FILE]|restore FILE [--settings] [--overwrite]|version]"; exit 1 ;;
 esac
 
 while true; do
@@ -165,6 +216,7 @@ while true; do
   9) Update
  10) Roll back
  11) Uninstall
+ 12) Backup / restore
   0) Exit
 M
   read -r -p "Choose: " c </dev/tty || exit 0
@@ -181,6 +233,7 @@ M
     9) update ;;
     10) rollback ;;
     11) uninstall ;;
+    12) backup_menu ;;
     0|q) exit 0 ;;
     *) continue ;;
   esac

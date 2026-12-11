@@ -57,14 +57,6 @@ func TestSetupLoginFlow(t *testing.T) {
 	}
 }
 
-func TestAPIToken(t *testing.T) {
-	tok := NewAPIToken()
-	h := HashToken(tok)
-	if !TokenMatches(tok, h) || TokenMatches(tok+"x", h) || TokenMatches(tok, "") {
-		t.Fatal("token match broken")
-	}
-}
-
 func TestLimiter(t *testing.T) {
 	l := NewLimiter(3, time.Minute)
 	for i := 0; i < 3; i++ {

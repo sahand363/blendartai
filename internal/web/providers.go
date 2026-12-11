@@ -38,7 +38,7 @@ func (m maker) Make(ctx context.Context, prompt string) ([]byte, string, error) 
 	return m.c.GenerateImage(ctx, m.model, prompt, m.size)
 }
 
-func clientFor(set config.Settings, ref config.ModelRef, role string) (*providers.Client, config.Provider, error) {
+func clientFor(set config.Settings, proxy providers.Proxy, ref config.ModelRef, role string) (*providers.Client, config.Provider, error) {
 	if !ref.Set() {
 		return nil, config.Provider{}, fmt.Errorf("pick a %s model in Models first", role)
 	}
@@ -46,7 +46,7 @@ func clientFor(set config.Settings, ref config.ModelRef, role string) (*provider
 	if !ok {
 		return nil, config.Provider{}, fmt.Errorf("the %s model's provider was removed, pick another", role)
 	}
-	c, err := providers.New(providers.Config{Kind: p.Kind, BaseURL: p.BaseURL, APIKey: p.APIKey}, set.ProxyURL)
+	c, err := providers.New(providers.Config{Kind: p.Kind, BaseURL: p.BaseURL, APIKey: p.APIKey}, proxy)
 	if err != nil {
 		return nil, p, fmt.Errorf("%s provider %q: %w", role, p.Name, err)
 	}
@@ -54,8 +54,8 @@ func clientFor(set config.Settings, ref config.ModelRef, role string) (*provider
 }
 
 // buildEngine makes the two active models ready for a run.
-func buildEngine(set config.Settings) (runner.Engine, string, string, error) {
-	dc, dp, err := clientFor(set, set.DescribeModel, "describe")
+func buildEngine(set config.Settings, proxy providers.Proxy) (runner.Engine, string, string, error) {
+	dc, dp, err := clientFor(set, proxy, set.DescribeModel, "describe")
 	if err != nil {
 		return runner.Engine{}, "", "", err
 	}
@@ -63,7 +63,7 @@ func buildEngine(set config.Settings) (runner.Engine, string, string, error) {
 		eng := runner.Engine{Describer: describer{dc, set.DescribeModel.Model}}
 		return eng, dp.Name + " / " + set.DescribeModel.Model, "", nil
 	}
-	ic, ip, err := clientFor(set, set.ImageModel, "image")
+	ic, ip, err := clientFor(set, proxy, set.ImageModel, "image")
 	if err != nil {
 		return runner.Engine{}, "", "", err
 	}
@@ -114,24 +114,47 @@ func settingsView(s config.Settings) map[string]any {
 		defaults[k] = providers.DefaultBaseURL(k)
 	}
 	return map[string]any{
-		"providers":       ps,
-		"describe_model":  s.DescribeModel,
-		"image_model":     s.ImageModel,
-		"describe_prompt": s.DescribePrompt,
-		"default_prompt":  config.DefaultDescribePrompt,
-		"prompt_suffix":   s.PromptSuffix,
-		"default_suffix":  config.DefaultPromptSuffix,
-		"text_only":       s.TextOnly,
-		"style_from":      s.StyleFrom,
-		"step_delay_sec":  s.StepDelaySec,
-		"limit_wait_sec":  s.LimitWaitSec,
-		"limit_retries":   s.LimitRetries,
-		"image_size":      s.ImageSize,
-		"target_images":   s.TargetImages,
-		"price_per_image": s.PricePerImage,
-		"max_usd":         s.MaxUSD,
-		"proxy_url":       s.ProxyURL,
-		"default_urls":    defaults,
+		"providers":          ps,
+		"describe_model":     s.DescribeModel,
+		"image_model":        s.ImageModel,
+		"describe_prompt":    s.DescribePrompt,
+		"default_prompt":     config.DefaultDescribePrompt,
+		"prompt_suffix":      s.PromptSuffix,
+		"default_suffix":     config.DefaultPromptSuffix,
+		"text_only":          s.TextOnly,
+		"style_from":         s.StyleFrom,
+		"step_delay_sec":     s.StepDelaySec,
+		"limit_wait_sec":     s.LimitWaitSec,
+		"limit_retries":      s.LimitRetries,
+		"image_size":         s.ImageSize,
+		"target_images":      s.TargetImages,
+		"price_per_image":    s.PricePerImage,
+		"price_per_describe": s.PricePerDescribe,
+		"ssh_host_key":       s.SSHHostKey,
+		"has_ssh_password":   s.SSHPassword != "",
+		"has_ssh_key":        strings.TrimSpace(s.SSHKey) != "",
+		"max_usd":            s.MaxUSD,
+		"proxy_url":          s.ProxyURL,
+		"default_urls":       defaults,
+	}
+}
+
+// proxyFor builds the outbound proxy from the settings. For an SSH proxy
+// the server's fingerprint is saved the first time it is seen.
+func (s *Server) proxyFor(set config.Settings) providers.Proxy {
+	return providers.Proxy{
+		URL: set.ProxyURL, SSHPassword: set.SSHPassword, SSHKey: set.SSHKey, SSHHostKey: set.SSHHostKey,
+		OnHostKey: func(fp string) {
+			_, err := s.settings.Update(func(c *config.Settings) error {
+				if c.SSHHostKey == "" && c.ProxyURL == set.ProxyURL {
+					c.SSHHostKey = fp
+				}
+				return nil
+			})
+			if err == nil {
+				s.logger.Info("ssh proxy host key saved", "fingerprint", fp)
+			}
+		},
 	}
 }
 
@@ -145,7 +168,7 @@ type providerReq struct {
 }
 
 // check lists the models with the provider's key and stores the result.
-func (s *Server) check(ctx context.Context, p *config.Provider, proxy string) {
+func (s *Server) check(ctx context.Context, p *config.Provider, proxy providers.Proxy) {
 	p.CheckedAt = time.Now().UTC()
 	c, err := providers.New(providers.Config{Kind: p.Kind, BaseURL: p.BaseURL, APIKey: p.APIKey}, proxy)
 	if err == nil {
@@ -210,7 +233,7 @@ func (s *Server) handleAddProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := config.Provider{ID: newID(), Kind: req.Kind, Name: req.Name, BaseURL: req.BaseURL, APIKey: req.APIKey}
-	s.check(r.Context(), &p, s.settings.Get().ProxyURL)
+	s.check(r.Context(), &p, s.proxyFor(s.settings.Get()))
 	next, err := s.settings.Update(func(c *config.Settings) error {
 		c.Providers = append(c.Providers, p)
 		return nil
@@ -244,7 +267,7 @@ func (s *Server) handleEditProvider(w http.ResponseWriter, r *http.Request) {
 	if req.APIKey != "" {
 		p.APIKey = req.APIKey
 	}
-	s.check(r.Context(), &p, set.ProxyURL)
+	s.check(r.Context(), &p, s.proxyFor(set))
 	next, err := s.settings.Update(func(c *config.Settings) error {
 		for i := range c.Providers {
 			if c.Providers[i].ID == id {
@@ -269,7 +292,7 @@ func (s *Server) handleCheckProvider(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "provider not found")
 		return
 	}
-	s.check(r.Context(), &p, set.ProxyURL)
+	s.check(r.Context(), &p, s.proxyFor(set))
 	next, err := s.settings.Update(func(c *config.Settings) error {
 		for i := range c.Providers {
 			if c.Providers[i].ID == id {
@@ -369,7 +392,7 @@ func (s *Server) clientForReq(w http.ResponseWriter, r *http.Request) (*provider
 		writeErr(w, http.StatusBadRequest, "unknown provider or model")
 		return nil, req, set, false
 	}
-	c, err := providers.New(providers.Config{Kind: p.Kind, BaseURL: p.BaseURL, APIKey: p.APIKey}, set.ProxyURL)
+	c, err := providers.New(providers.Config{Kind: p.Kind, BaseURL: p.BaseURL, APIKey: p.APIKey}, s.proxyFor(set))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return nil, req, set, false

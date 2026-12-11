@@ -134,8 +134,48 @@ func (s *Store) WriteRunState(runID string, st RunState) error {
 	return WriteFileAtomic(filepath.Join(s.runsDir, runID, "run.json"), data, 0o644)
 }
 
-func (s *Store) WriteDescribe(pairDir string, raw []byte) error {
-	return WriteFileAtomic(filepath.Join(pairDir, "describe.json"), raw, 0o644)
+// MarkInterrupted closes runs that were still going when the server
+// stopped (a restart, a crash, an update): their run.json says "stopped"
+// with reason "interrupted", and steps that were half done are marked
+// failed. It returns how many runs it closed.
+func (s *Store) MarkInterrupted() int {
+	entries, err := os.ReadDir(s.runsDir)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		p := filepath.Join(s.runsDir, e.Name(), "run.json")
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var st RunState
+		if json.Unmarshal(raw, &st) != nil || st.Status == "stopped" || st.Status == "" || st.Status == "idle" {
+			continue
+		}
+		st.Status, st.StopReason = "stopped", "interrupted"
+		st.CurrentPair, st.Phase, st.PhaseDetail = "", "", ""
+		if st.LastError == "" {
+			st.LastError = "the server stopped while this run was going"
+		}
+		if err := s.WriteRunState(e.Name(), st); err != nil {
+			continue
+		}
+		if steps, err := s.ListSteps(e.Name()); err == nil {
+			for _, rec := range steps {
+				if rec.Status == "describing" || rec.Status == "drawing" {
+					rec.Status, rec.Error, rec.FinishedAt = "failed", "interrupted: the server stopped", time.Now().UTC()
+					_ = s.WriteStep(e.Name(), rec)
+				}
+			}
+		}
+		n++
+	}
+	return n
 }
 
 // WriteImageAndMeta saves NN.<ext> and NN.json in pairDir and returns the

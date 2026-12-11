@@ -13,6 +13,7 @@ ETC=/etc/blendartai
 ENVF=$ETC/blendartai.env
 DATA=/var/lib/blendartai
 UNIT=/etc/systemd/system/blendartai.service
+SVC_USER=blendartai
 
 VERSION=""; YES=0
 while [ $# -gt 0 ]; do
@@ -85,7 +86,13 @@ else
   say "Updating, your data and settings are kept"
 fi
 
+# The panel runs as its own system user, not root.
+if ! id -u "$SVC_USER" >/dev/null 2>&1; then
+  useradd --system --home-dir "$DATA" --no-create-home --shell /usr/sbin/nologin "$SVC_USER" \
+    || die "could not create the $SVC_USER user"
+fi
 mkdir -p "$DATA"; chmod 700 "$DATA"
+chown -R "$SVC_USER:$SVC_USER" "$DATA"   # also moves data from older root installs
 [ -f "$BIN" ] && cp -f "$BIN" "$BIN.prev"
 [ -f "$MENU" ] && cp -f "$MENU" "$MENU.prev"
 install -m 755 "$TMP/blendartai-linux-$ARCH" "$BIN"
@@ -100,12 +107,25 @@ Wants=network-online.target
 [Service]
 EnvironmentFile=$ENVF
 ExecStart=$BIN serve
+User=$SVC_USER
+Group=$SVC_USER
+# Ports below 1024 (443, and 80 for Let's Encrypt), and reading certificate
+# files that only root can read (certbot, x-ui). Nothing else.
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_DAC_READ_SEARCH
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
-ProtectSystem=full
+ProtectSystem=strict
+ProtectHome=read-only
 PrivateTmp=true
-ReadWritePaths=$DATA $ETC
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+ReadWritePaths=$DATA
+UMask=0077
 LimitNOFILE=65535
 
 [Install]
@@ -121,7 +141,8 @@ echo
 echo "${c_ok}Blendartai $VERSION is running.${c_0}"
 BLENDARTAI_FROM_INSTALL=1 "$MENU" info || true
 echo
-echo "Manage it any time with: ${c_b}sudo blendartai${c_0}  (SSL / domain is option 7)"
+echo "Manage it any time with: ${c_b}sudo blendartai${c_0}  (SSL / domain is option 7, backup / restore is option 12)"
+[ "$(grep -E '^BLENDARTAI_SSL=' "$ENVF" | cut -d= -f2)" = off ] && warn "The panel is on plain HTTP: your password is sent unencrypted. Turn on HTTPS with sudo blendartai, option 7."
 # Interactive installs land in the menu. Updates from the menu (--yes) go back to it on their own.
 if [ "$YES" = 0 ] && ( : </dev/tty ) 2>/dev/null; then
   sleep 1
