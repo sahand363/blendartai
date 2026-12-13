@@ -187,6 +187,11 @@ type Settings struct {
 	// StyleFrom says where the second (style) image comes from: "sources",
 	// "styles" or "both". The first (content) image always comes from Sources.
 	StyleFrom string `json:"style_from"`
+	// SourceCats and StyleCats limit which categories of Sources and Styles
+	// a run picks from. Empty means every image; "" stands for images with
+	// no category. Source images used as styles follow SourceCats.
+	SourceCats []string `json:"source_cats"`
+	StyleCats  []string `json:"style_cats"`
 	// Pacing. StepDelaySec waits between steps. When a provider says "too
 	// many requests" / quota, the call waits LimitWaitSec and tries again,
 	// up to LimitRetries times, before the run stops.
@@ -248,6 +253,8 @@ func (s *Settings) Validate() error {
 	default:
 		s.StyleFrom = StyleFromBoth
 	}
+	s.SourceCats = cleanCats(s.SourceCats)
+	s.StyleCats = cleanCats(s.StyleCats)
 	if strings.TrimSpace(s.DescribePrompt) == "" || s.DescribePrompt == oldDefaultPrompt {
 		s.DescribePrompt = DefaultDescribePrompt
 	}
@@ -420,4 +427,19 @@ func writeAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return os.Rename(name, path)
+}
+
+// cleanCats trims category names and drops repeats ("" = uncategorized).
+func cleanCats(in []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, c := range in {
+		c = strings.Join(strings.Fields(c), " ")
+		if seen[c] || len([]rune(c)) > 40 {
+			continue
+		}
+		seen[c] = true
+		out = append(out, c)
+	}
+	return out
 }

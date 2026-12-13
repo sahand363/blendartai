@@ -1,0 +1,964 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 461f678..8854a96 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,8 @@
+ 
+ ## Unreleased
+ 
++- **Categories** for Sources and Styles: make categories, tick images (or *Select all shown*) and move them into one with one button. Filter the box by category; uploads made while a category is open go into it. Rename or delete a category (its images stay, uncategorized). Stored in a hidden `.categories.json` in each box, so backups carry them.
++- **Dashboard: choose categories for a run**. Under *Run*, pick which Source and Style categories the random pairs come from (none picked = all). Source images used as styles follow the Source choice. The activity log names the categories.
+ - **SSL when port 80 is taken**: SSH menu, SSL / domain, option 1. If another service (Caddy, nginx…) owns port 80, the menu asks whether to stop it for about a minute, gets a Let's Encrypt certificate with certbot and starts it again. Renewals pause it the same way through certbot hooks and restart the panel.
+ 
+ ## v1.6.0
+diff --git a/README.md b/README.md
+index d7ed43a..ab86177 100644
+--- a/README.md
++++ b/README.md
+@@ -34,8 +34,8 @@ Shortcuts: `sudo blendartai info|restart|logs|update|rollback|reset-password|bac
+ ## Using the panel
+ 
+ 1. **Models**: add providers (OpenAI, Gemini, Anthropic, or Custom for any OpenAI-compatible API). The key is checked and the model list loaded. Mark one model **Describe** (it must see images) and one **Image** (it must make images). Anthropic can only describe. Each model has a **Test** button (a one-word chat for text models, a lookup for image-only models, so it costs almost nothing) and each provider has **Test all**, which tests the listed models one by one (use Filter to test a few). The active image model card has **Test draw**, which makes one real picture.
+-2. **Sources** and **Styles**: drag in your images (PNG, JPEG, WebP, 20 MB max each). Sources give the subject (first image). Styles give the look (second image). Choose where the style image comes from: Styles only, Sources only, or both.
+-3. **Dashboard**: set how many images to make and Start. Pause, Resume, Stop. Turn **Make images** off to write descriptions only (no image model needed, nothing drawn); the run then counts descriptions. The **Live** card shows the current step (Pick pair, Describe, Draw, Save) with a timer and the two source images being mixed; **Activity** is a running log; **Latest result** shows the newest description with its two sources and the image.
++2. **Sources** and **Styles**: drag in your images (PNG, JPEG, WebP, 20 MB max each). Sources give the subject (first image). Styles give the look (second image). Group them into categories: *+ New category*, tick images (or *Select all shown*), pick a category and press *Move to category*; click a category to see only its images, and uploads made there go into it. Choose where the style image comes from: Styles only, Sources only, or both.
++3. **Dashboard**: under *Run*, pick which Source and Style categories the random pairs come from (none picked = all). Set how many images to make and Start. Pause, Resume, Stop. Turn **Make images** off to write descriptions only (no image model needed, nothing drawn); the run then counts descriptions. The **Live** card shows the current step (Pick pair, Describe, Draw, Save) with a timer and the two source images being mixed; **Activity** is a running log; **Latest result** shows the newest description with its two sources and the image.
+ 4. **Descriptions**: runs are a scrolling list (about 12 rows, with a search box): click one to open it, tick several and **Delete selected runs** to remove them together (the run in progress is kept, Picked copies stay). Below it, every step of the open run, newest first: the content image, the style image, the description written from them, and the image drawn from it, with timings, errors, Copy and Keep. **Copy all** and **Download .txt** give every description of the run, one per paragraph. Updates live while the run is going.
+ 5. **Gallery**: every step shows its image and description. Open one and press K to keep or X to reject.
+ 6. **Picked**: kept images, downloadable as a zip.
+diff --git a/internal/config/config.go b/internal/config/config.go
+index de405f9..177384f 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -187,6 +187,11 @@ type Settings struct {
+ 	// StyleFrom says where the second (style) image comes from: "sources",
+ 	// "styles" or "both". The first (content) image always comes from Sources.
+ 	StyleFrom string `json:"style_from"`
++	// SourceCats and StyleCats limit which categories of Sources and Styles
++	// a run picks from. Empty means every image; "" stands for images with
++	// no category. Source images used as styles follow SourceCats.
++	SourceCats []string `json:"source_cats"`
++	StyleCats  []string `json:"style_cats"`
+ 	// Pacing. StepDelaySec waits between steps. When a provider says "too
+ 	// many requests" / quota, the call waits LimitWaitSec and tries again,
+ 	// up to LimitRetries times, before the run stops.
+@@ -248,6 +253,8 @@ func (s *Settings) Validate() error {
+ 	default:
+ 		s.StyleFrom = StyleFromBoth
+ 	}
++	s.SourceCats = cleanCats(s.SourceCats)
++	s.StyleCats = cleanCats(s.StyleCats)
+ 	if strings.TrimSpace(s.DescribePrompt) == "" || s.DescribePrompt == oldDefaultPrompt {
+ 		s.DescribePrompt = DefaultDescribePrompt
+ 	}
+@@ -421,3 +428,18 @@ func writeAtomic(path string, data []byte, perm os.FileMode) error {
+ 	}
+ 	return os.Rename(name, path)
+ }
++
++// cleanCats trims category names and drops repeats ("" = uncategorized).
++func cleanCats(in []string) []string {
++	out := []string{}
++	seen := map[string]bool{}
++	for _, c := range in {
++		c = strings.Join(strings.Fields(c), " ")
++		if seen[c] || len([]rune(c)) > 40 {
++			continue
++		}
++		seen[c] = true
++		out = append(out, c)
++	}
++	return out
++}
+diff --git a/internal/runner/runner.go b/internal/runner/runner.go
+index d0cb477..8dfc366 100644
+--- a/internal/runner/runner.go
++++ b/internal/runner/runner.go
+@@ -71,6 +71,12 @@ type RunConfig struct {
+ 	// "sources" (default when empty), "styles" or "both".
+ 	StyleDir  string
+ 	StyleFrom string
++	// SourceAllow and StyleAllow, when set, keep only the images (by file
++	// name) of the chosen categories. Source images used as styles follow
++	// SourceAllow. CatNote describes the choice for the activity log.
++	SourceAllow func(name string) bool
++	StyleAllow  func(name string) bool
++	CatNote     string
+ 	// StepDelay waits between steps. LimitWait / LimitRetries: on a rate
+ 	// limit or quota error, wait LimitWait and try again up to LimitRetries
+ 	// times (0 = give up at once). Zero LimitWait uses 15s/30s steps.
+@@ -336,9 +342,11 @@ func (r *Runner) loop(ctx context.Context, runID string, cfg RunConfig, eng Engi
+ 		r.finish(runID, "error", err.Error())
+ 		return
+ 	}
++	sources = keepImages(sources, cfg.SourceAllow)
+ 	var styleImgs []string
+ 	if cfg.StyleDir != "" && cfg.StyleFrom != "" && cfg.StyleFrom != "sources" {
+ 		styleImgs, _ = ListSourceImages(cfg.StyleDir)
++		styleImgs = keepImages(styleImgs, cfg.StyleAllow)
+ 	}
+ 	var stylePool []string
+ 	switch cfg.StyleFrom {
+@@ -351,7 +359,7 @@ func (r *Runner) loop(ctx context.Context, runID string, cfg RunConfig, eng Engi
+ 	}
+ 	deck := &pairDeck{contents: sources, styles: stylePool, rng: r.rng}
+ 	if len(sources) == 0 || deck.size() == 0 {
+-		r.finish(runID, "not_enough_sources", "need a source image and a different style image")
++		r.finish(runID, "not_enough_sources", "need a source image and a different style image (check the chosen categories)")
+ 		return
+ 	}
+ 	isStyleDir := map[string]bool{}
+@@ -367,6 +375,9 @@ func (r *Runner) loop(ctx context.Context, runID string, cfg RunConfig, eng Engi
+ 		r.emit(runID, 0, "info", "Run started: %d source images, %s, target %d images. Describe: %s. Image: %s.",
+ 			len(sources), styleNote(cfg.StyleFrom, len(stylePool)), cfg.Target, cfg.DescribeModel, cfg.ImageModel)
+ 	}
++	if cfg.CatNote != "" {
++		r.emit(runID, 0, "info", "Categories: %s.", cfg.CatNote)
++	}
+ 	if cfg.StepDelay > 0 || cfg.LimitWait > 0 {
+ 		r.emit(runID, 0, "info", "Pacing: %s between steps; on a rate limit wait %s and retry, up to %d times.", cfg.StepDelay, cfg.LimitWait, cfg.LimitRetries)
+ 	}
+@@ -761,6 +772,20 @@ func (d *pairDeck) next() [2]string {
+ 	return p
+ }
+ 
++// keepImages keeps the paths whose file name passes allow (all when nil).
++func keepImages(paths []string, allow func(string) bool) []string {
++	if allow == nil {
++		return paths
++	}
++	out := paths[:0:0]
++	for _, p := range paths {
++		if allow(filepath.Base(p)) {
++			out = append(out, p)
++		}
++	}
++	return out
++}
++
+ // ListSourceImages returns sorted paths of .png, .jpg, .jpeg, .webp files.
+ func ListSourceImages(dir string) ([]string, error) {
+ 	entries, err := os.ReadDir(dir)
+diff --git a/internal/store/categories.go b/internal/store/categories.go
+new file mode 100644
+index 0000000..b0b293c
+--- /dev/null
++++ b/internal/store/categories.go
+@@ -0,0 +1,248 @@
++package store
++
++import (
++	"encoding/json"
++	"errors"
++	"os"
++	"path/filepath"
++	"sort"
++	"strings"
++	"sync"
++	"unicode"
++)
++
++// Categories group the images of one box (Sources or Styles). They live in
++// a hidden file inside the box, so backups carry them and a box listing
++// never shows it. Each image is in at most one category; an image with no
++// entry is uncategorized.
++type Categories struct {
++	// List holds every category, also empty ones, in the order made.
++	List []string `json:"list"`
++	// Files maps an image file name to its category.
++	Files map[string]string `json:"files"`
++}
++
++// CategoriesFile is the hidden file in each box.
++const CategoriesFile = ".categories.json"
++
++// MaxCategoryLen caps a category name (in characters).
++const MaxCategoryLen = 40
++
++var catMu sync.Mutex
++
++var (
++	ErrCategoryName   = errors.New("category name must be 1 to 40 characters")
++	ErrCategoryExists = errors.New("a category with that name already exists")
++	ErrNoCategory     = errors.New("no such category")
++)
++
++// CleanCategory trims a category name and checks it.
++func CleanCategory(name string) (string, error) {
++	name = strings.Join(strings.Fields(name), " ")
++	if name == "" || len([]rune(name)) > MaxCategoryLen {
++		return "", ErrCategoryName
++	}
++	for _, r := range name {
++		if unicode.IsControl(r) {
++			return "", ErrCategoryName
++		}
++	}
++	return name, nil
++}
++
++// LoadCategories reads the categories of dir. A missing or broken file
++// gives empty categories. Entries for images that no longer exist are kept
++// out of the result.
++func LoadCategories(dir string) Categories {
++	catMu.Lock()
++	defer catMu.Unlock()
++	return loadCats(dir)
++}
++
++func loadCats(dir string) Categories {
++	c := Categories{List: []string{}, Files: map[string]string{}}
++	raw, err := os.ReadFile(filepath.Join(dir, CategoriesFile))
++	if err == nil {
++		_ = json.Unmarshal(raw, &c)
++	}
++	if c.List == nil {
++		c.List = []string{}
++	}
++	if c.Files == nil {
++		c.Files = map[string]string{}
++	}
++	// Every assigned category is in the list (a hand-edited file may miss one).
++	known := map[string]bool{}
++	for _, n := range c.List {
++		known[n] = true
++	}
++	extra := []string{}
++	for _, cat := range c.Files {
++		if cat != "" && !known[cat] {
++			known[cat] = true
++			extra = append(extra, cat)
++		}
++	}
++	sort.Strings(extra)
++	c.List = append(c.List, extra...)
++	return c
++}
++
++func saveCats(dir string, c Categories) error {
++	for name, cat := range c.Files {
++		if cat == "" {
++			delete(c.Files, name)
++			continue
++		}
++		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
++			delete(c.Files, name) // the image is gone
++		}
++	}
++	raw, err := json.MarshalIndent(c, "", "  ")
++	if err != nil {
++		return err
++	}
++	return WriteFileAtomic(filepath.Join(dir, CategoriesFile), raw, 0o644)
++}
++
++func updateCats(dir string, fn func(c *Categories) error) (Categories, error) {
++	catMu.Lock()
++	defer catMu.Unlock()
++	c := loadCats(dir)
++	if err := fn(&c); err != nil {
++		return c, err
++	}
++	return c, saveCats(dir, c)
++}
++
++func (c *Categories) has(name string) bool {
++	for _, n := range c.List {
++		if n == name {
++			return true
++		}
++	}
++	return false
++}
++
++// AddCategory makes a new, empty category.
++func AddCategory(dir, name string) (Categories, error) {
++	name, err := CleanCategory(name)
++	if err != nil {
++		return Categories{}, err
++	}
++	return updateCats(dir, func(c *Categories) error {
++		if c.has(name) {
++			return ErrCategoryExists
++		}
++		c.List = append(c.List, name)
++		return nil
++	})
++}
++
++// RenameCategory renames a category; its images move with it.
++func RenameCategory(dir, oldName, newName string) (Categories, error) {
++	newName, err := CleanCategory(newName)
++	if err != nil {
++		return Categories{}, err
++	}
++	return updateCats(dir, func(c *Categories) error {
++		if !c.has(oldName) {
++			return ErrNoCategory
++		}
++		if newName == oldName {
++			return nil
++		}
++		if c.has(newName) {
++			return ErrCategoryExists
++		}
++		for i, n := range c.List {
++			if n == oldName {
++				c.List[i] = newName
++			}
++		}
++		for f, cat := range c.Files {
++			if cat == oldName {
++				c.Files[f] = newName
++			}
++		}
++		return nil
++	})
++}
++
++// DeleteCategory removes a category. Its images stay, uncategorized.
++func DeleteCategory(dir, name string) (Categories, error) {
++	return updateCats(dir, func(c *Categories) error {
++		if !c.has(name) {
++			return ErrNoCategory
++		}
++		out := c.List[:0]
++		for _, n := range c.List {
++			if n != name {
++				out = append(out, n)
++			}
++		}
++		c.List = out
++		for f, cat := range c.Files {
++			if cat == name {
++				delete(c.Files, f)
++			}
++		}
++		return nil
++	})
++}
++
++// AssignCategory puts images into a category ("" makes them uncategorized).
++// A category that does not exist yet is made.
++func AssignCategory(dir string, names []string, cat string) (Categories, error) {
++	if cat != "" {
++		var err error
++		if cat, err = CleanCategory(cat); err != nil {
++			return Categories{}, err
++		}
++	}
++	for _, n := range names {
++		if _, err := SafeFileIn(dir, n); err != nil {
++			return Categories{}, err
++		}
++	}
++	return updateCats(dir, func(c *Categories) error {
++		if cat != "" && !c.has(cat) {
++			c.List = append(c.List, cat)
++		}
++		for _, n := range names {
++			if cat == "" {
++				delete(c.Files, n)
++			} else {
++				c.Files[n] = cat
++			}
++		}
++		return nil
++	})
++}
++
++// forgetCategory drops a deleted image from the categories file.
++func forgetCategory(dir, name string) {
++	catMu.Lock()
++	defer catMu.Unlock()
++	c := loadCats(dir)
++	if _, ok := c.Files[name]; !ok {
++		return
++	}
++	delete(c.Files, name)
++	_ = saveCats(dir, c)
++}
++
++// CategoryFilter returns a test for image file names: true when the image
++// is in one of cats. "" in cats stands for uncategorized images. Empty cats
++// means every image.
++func CategoryFilter(dir string, cats []string) func(name string) bool {
++	if len(cats) == 0 {
++		return func(string) bool { return true }
++	}
++	c := LoadCategories(dir)
++	want := map[string]bool{}
++	for _, n := range cats {
++		want[n] = true
++	}
++	return func(name string) bool { return want[c.Files[name]] }
++}
+diff --git a/internal/store/categories_test.go b/internal/store/categories_test.go
+new file mode 100644
+index 0000000..1d40b41
+--- /dev/null
++++ b/internal/store/categories_test.go
+@@ -0,0 +1,63 @@
++package store
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++func TestCategories(t *testing.T) {
++	dir := t.TempDir()
++	for _, n := range []string{"a.png", "b.png", "c.png"} {
++		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o644); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if _, err := AddCategory(dir, "  Faces "); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := AddCategory(dir, "Faces"); err != ErrCategoryExists {
++		t.Fatalf("want exists, got %v", err)
++	}
++	if _, err := AssignCategory(dir, []string{"a.png", "b.png"}, "Faces"); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := AssignCategory(dir, []string{"../x.png"}, "Faces"); err == nil {
++		t.Fatal("path traversal accepted")
++	}
++	if _, err := AssignCategory(dir, []string{"c.png"}, "Animals"); err != nil {
++		t.Fatal(err)
++	}
++	keep := CategoryFilter(dir, []string{"Faces"})
++	if !keep("a.png") || !keep("b.png") || keep("c.png") {
++		t.Fatal("filter Faces wrong")
++	}
++	if _, err := RenameCategory(dir, "Faces", "People"); err != nil {
++		t.Fatal(err)
++	}
++	if c := LoadCategories(dir); c.Files["a.png"] != "People" {
++		t.Fatalf("rename did not move images: %+v", c)
++	}
++	if err := DeleteImage(dir, "a.png"); err != nil {
++		t.Fatal(err)
++	}
++	if _, ok := LoadCategories(dir).Files["a.png"]; ok {
++		t.Fatal("deleted image still listed")
++	}
++	if _, err := DeleteCategory(dir, "People"); err != nil {
++		t.Fatal(err)
++	}
++	none := CategoryFilter(dir, []string{""})
++	if !none("b.png") || none("c.png") {
++		t.Fatal("uncategorized filter wrong")
++	}
++	if all := CategoryFilter(dir, nil); !all("c.png") {
++		t.Fatal("empty filter should keep all")
++	}
++	files, _ := ListImages(dir)
++	for _, f := range files {
++		if f.Name == CategoriesFile {
++			t.Fatal("categories file listed as an image")
++		}
++	}
++}
+diff --git a/internal/store/files.go b/internal/store/files.go
+index dca453b..9e072ef 100644
+--- a/internal/store/files.go
++++ b/internal/store/files.go
+@@ -19,6 +19,8 @@ type FileInfo struct {
+ 	Name    string    `json:"name"`
+ 	Size    int64     `json:"size"`
+ 	ModTime time.Time `json:"mod_time"`
++	// Category is filled by the panel for Sources and Styles ("" = none).
++	Category string `json:"category,omitempty"`
+ }
+ 
+ // PickedDir is where kept images are copied.
+@@ -115,6 +117,7 @@ func DeleteImage(dir, name string) error {
+ 		return err
+ 	}
+ 	_ = os.Remove(strings.TrimSuffix(p, filepath.Ext(p)) + ".json")
++	forgetCategory(dir, name)
+ 	return nil
+ }
+ 
+diff --git a/internal/web/app.html b/internal/web/app.html
+index 5676b6b..fb48ba5 100644
+--- a/internal/web/app.html
++++ b/internal/web/app.html
+@@ -53,6 +53,19 @@ main{max-width:1300px;margin:0 auto;padding:18px 16px 60px}
+ .thumb img{display:block;width:100%;aspect-ratio:1;object-fit:cover;cursor:zoom-in;background:#0a0c10}
+ .thumb .cap{padding:6px 8px;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ .thumb .x{position:absolute;top:6px;right:6px;padding:2px 8px;background:rgba(0,0,0,.6);border-color:transparent}
++.thumb .ck{position:absolute;top:6px;left:6px;width:18px;height:18px;margin:0;accent-color:var(--accent2);cursor:pointer}
++.thumb.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
++.thumb .tag{display:inline-block;margin-left:6px;padding:0 6px;border-radius:99px;border:1px solid var(--line);font-size:11px;color:var(--accent)}
++.chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
++.chip{padding:4px 11px;border-radius:99px;font-size:12px;color:var(--muted)}
++.chip b{font-weight:400;opacity:.7;margin-left:4px}
++.chip.on{background:var(--accent2);border-color:var(--accent2);color:#fff}
++.chip.add{border-style:dashed}
++.boxtools{display:flex;flex-direction:column;gap:10px;margin-bottom:12px}
++.selbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
++.selbar select{width:auto;min-width:160px}
++.dcats{margin-top:12px}
++.dcats .chips{margin-top:4px}
+ .pair{margin:18px 0}
+ .pair h4{margin:0 0 8px;font-weight:600;color:var(--muted);font-size:13px}
+ .lb{position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:50;display:flex;flex-direction:column}
+@@ -172,6 +185,7 @@ code{background:#10131a;padding:2px 6px;border-radius:6px}
+       <h3 style="margin-top:0">Run</h3>
+       <p class="muted" id="d-hint"></p>
+       <label class="sw"><input type="checkbox" id="d-imgs"><i></i><span><b id="d-imgs-t">Make images</b> <span class="muted" id="d-imgs-s" style="font-size:12px"></span></span></label>
++      <div id="d-cats"></div>
+       <div class="row">
+         <div><label id="d-target-l">Images to make</label><input id="d-target" type="number" min="1"></div>
+         <div><label>Max USD (0 = off)</label><input id="d-usd" type="number" min="0" step="0.01"></div>
+@@ -213,6 +227,7 @@ code{background:#10131a;padding:2px 6px;border-radius:6px}
+   <p class="muted" style="margin-top:0">Sources give the subject (the first image). Depending on Settings they can also be used as styles.</p>
+   <div class="drop" id="drop"></div>
+   <div class="muted" id="src-count" style="margin-bottom:10px"></div>
++  <div class="boxtools" id="src-tools"></div>
+   <div class="thumbs" id="src-grid"></div>
+ </section>
+ 
+@@ -223,6 +238,7 @@ code{background:#10131a;padding:2px 6px;border-radius:6px}
+   </div>
+   <div class="drop" id="sty-drop"></div>
+   <div class="muted" id="sty-count" style="margin-bottom:10px"></div>
++  <div class="boxtools" id="sty-tools"></div>
+   <div class="thumbs" id="sty-grid"></div>
+ </section>
+ 
+@@ -468,7 +484,7 @@ let lastSet = null;
+ const refLabel = (set, ref) => { if (!ref || !ref.provider_id) return "not picked"; const p = set.providers.find(x => x.id === ref.provider_id); return (p ? p.name : "?") + " / " + ref.model; };
+ async function loadDash() {
+   try { const s = await api("/api/settings"); lastSet = s; $("d-target").value = s.target_images; $("d-usd").value = s.max_usd;
+-    $("d-imgs").checked = !s.text_only; renderImgsToggle();
++    $("d-imgs").checked = !s.text_only; renderImgsToggle(); renderDashCats();
+   } catch (_) {}
+   loadStatus();
+ }
+@@ -726,31 +742,82 @@ $("f-body").onclick = async e => {
+ 
+ // ---------- sources and styles ----------
+ const DROP_TXT = "Drop images here or tap to upload (PNG, JPEG, WebP, up to 20 MB each)";
+-function makeBox(api_, drop, count, grid, noun, need) {
+-  const box = {};
+-  box.load = async () => {
+-    const d = await api("/api/" + api_);
+-    $(count).textContent = d.files.length + " " + noun + (need && d.files.length < need ? " (need at least " + need + ")" : "");
+-    $(grid).innerHTML = d.files.map(f => {
+-      const u = BASE + "/api/" + api_ + "/file?name=" + enc(f.name);
+-      return '<div class="thumb"><img loading="lazy" src="' + u + '" data-view="' + u + '" data-cap="' + esc(f.name) + '"><div class="cap">' + esc(f.name) + '</div><button class="x" data-del="' + esc(f.name) + '">✕</button></div>';
+-    }).join("") || '<p class="muted">Empty.</p>';
++function makeBox(api_, drop, count, grid, noun, need, tools) {
++  // view: "*" all, "" uncategorized, or a category name.
++  const box = {data: {files: [], categories: [], uncategorized: 0}, view: "*", sel: new Set()};
++  const shown = () => box.data.files.filter(f => box.view === "*" || (f.category || "") === box.view);
++  const catApi = async body => {
++    try { box.data = await api("/api/" + api_ + "/categories", {method: "POST", json: body}); render(); if (typeof renderDashCats === "function") renderDashCats(); return true; }
++    catch (e) { alert(e.message); return false; }
+   };
++  const askName = (msg, def) => { const n = prompt(msg, def || ""); return n === null ? null : n.trim(); };
++  function render() {
++    const d = box.data, files = shown();
++    if (box.view !== "*" && box.view !== "" && !d.categories.some(c => c.name === box.view)) box.view = "*";
++    const names = new Set(d.files.map(f => f.name)); [...box.sel].forEach(n => { if (!names.has(n)) box.sel.delete(n); });
++    $(count).textContent = d.files.length + " " + noun + (need && d.files.length < need ? " (need at least " + need + ")" : "");
++    const chip = (v, label, n) => '<button class="chip' + (box.view === v ? " on" : "") + '" data-cat="' + esc(v) + '">' + esc(label) + (n === undefined ? "" : "<b>" + n + "</b>") + "</button>";
++    let h = '<div class="chips">' + chip("*", "All", d.files.length) + d.categories.map(c => chip(c.name, c.name, c.count)).join("") +
++      (d.categories.length ? chip("", "Uncategorized", d.uncategorized) : "") + '<button class="chip add" data-act="new">+ New category</button>';
++    if (box.view !== "*" && box.view !== "") h += '<button class="chip" data-act="rename">Rename</button><button class="chip" data-act="delcat" style="color:var(--bad)">Delete category</button>';
++    h += "</div>";
++    const allOn = files.length && files.every(f => box.sel.has(f.name));
++    const opts = d.categories.map(c => '<option value="c:' + esc(c.name) + '">' + esc(c.name) + "</option>").join("");
++    h += '<div class="selbar"><label style="display:flex;gap:8px;align-items:center;margin:0;cursor:pointer"><input type="checkbox" data-act="all" style="width:auto"' + (allOn ? " checked" : "") + "> Select all shown</label>" +
++      '<span class="muted" style="font-size:12px">' + box.sel.size + " selected</span>" +
++      '<select data-move>' + opts + '<option value="none">No category</option><option value="new">+ New category…</option></select>' +
++      '<button class="primary" data-act="move"' + (box.sel.size ? "" : " disabled") + ">Move to category</button>" +
++      (box.sel.size ? '<button data-act="clear">Clear selection</button>' : "") +
++      (box.view !== "*" && box.view !== "" ? '<span class="muted" style="font-size:12px">New uploads go to <b>' + esc(box.view) + "</b></span>" : "") + "</div>";
++    $(tools).innerHTML = h;
++    const mv = $(tools).querySelector("[data-move]");
++    if (box.view !== "*" && box.view !== "") mv.value = "c:" + box.view; else if (!d.categories.length) mv.value = "new";
++    $(grid).innerHTML = files.map(f => {
++      const u = BASE + "/api/" + api_ + "/file?name=" + enc(f.name), on = box.sel.has(f.name);
++      return '<div class="thumb' + (on ? " sel" : "") + '"><img loading="lazy" src="' + u + '" data-view="' + u + '" data-cap="' + esc(f.name) + '">' +
++        '<input type="checkbox" class="ck" data-pick="' + esc(f.name) + '"' + (on ? " checked" : "") + ">" +
++        '<div class="cap" title="' + esc(f.name) + '">' + esc(f.name) + (f.category && box.view === "*" ? '<span class="tag">' + esc(f.category) + "</span>" : "") + "</div>" +
++        '<button class="x" data-del="' + esc(f.name) + '">✕</button></div>';
++    }).join("") || '<p class="muted">' + (d.files.length ? "No images in this category." : "Empty.") + "</p>";
++  }
++  box.load = async () => { box.data = await api("/api/" + api_); render(); return box.data; };
++  box.get = () => box.data;
+   const reset = () => {
+     $(drop).innerHTML = DROP_TXT + '<input type="file" accept="image/png,image/jpeg,image/webp" multiple class="hidden">';
+     $(drop).querySelector("input").onchange = e => upload(e.target.files);
+   };
+   async function upload(files) {
+     if (!files.length) return;
+-    const fd = new FormData(); [...files].forEach(f => fd.append("files", f, f.name));
++    const fd = new FormData();
++    if (box.view !== "*" && box.view !== "") fd.append("category", box.view);
++    [...files].forEach(f => fd.append("files", f, f.name));
+     $(drop).textContent = "Uploading " + files.length + "…";
+     try { const r = await api("/api/" + api_, {method: "POST", body: fd}); toast(r.saved.length + " uploaded" + (r.errors.length ? ", " + r.errors.length + " failed" : "")); if (r.errors.length) alert(r.errors.join("\n")); }
+     catch (e) { alert(e.message); }
+     reset(); box.load();
+   }
++  $(tools).onclick = async e => {
++    const t = e.target.closest("button,input"); if (!t) return;
++    if (t.dataset.cat !== undefined) { box.view = t.dataset.cat; box.sel.clear(); render(); return; }
++    const a = t.dataset.act;
++    if (a === "all") { shown().forEach(f => t.checked ? box.sel.add(f.name) : box.sel.delete(f.name)); render(); }
++    if (a === "clear") { box.sel.clear(); render(); }
++    if (a === "new") { const n = askName("New category name:"); if (n && await catApi({action: "add", name: n})) { box.view = n; box.sel.clear(); render(); } }
++    if (a === "rename") { const old = box.view, n = askName("Rename category:", old); if (n && n !== old && await catApi({action: "rename", name: old, new_name: n})) { box.view = n; render(); } }
++    if (a === "delcat") { if (confirm('Delete category "' + box.view + '"? Its images stay, uncategorized.') && await catApi({action: "delete", name: box.view})) { box.view = "*"; render(); } }
++    if (a === "move") {
++      const v = $(tools).querySelector("[data-move]").value; let name = "";
++      if (v === "new") { name = askName("New category name:"); if (!name) return; }
++      else if (v.startsWith("c:")) name = v.slice(2);
++      const n = box.sel.size;
++      if (await catApi({action: "assign", name, files: [...box.sel]})) { box.sel.clear(); render(); toast(n + " moved to " + (name || "No category")); }
++    }
++  };
+   $(grid).onclick = async e => {
++    const p = e.target.dataset.pick;
++    if (p !== undefined) { e.target.checked ? box.sel.add(p) : box.sel.delete(p); render(); return; }
+     const n = e.target.dataset.del; if (!n) return;
+-    if (!confirm("Delete " + n + "?")) return; await api("/api/" + api_ + "?name=" + enc(n), {method: "DELETE"}); box.load();
++    if (!confirm("Delete " + n + "?")) return; await api("/api/" + api_ + "?name=" + enc(n), {method: "DELETE"}); box.sel.delete(n); box.load();
+   };
+   reset();
+   $(drop).onclick = e => { if (e.target.tagName !== "INPUT") $(drop).querySelector("input").click(); };
+@@ -759,7 +826,31 @@ function makeBox(api_, drop, count, grid, noun, need) {
+   $(drop).ondrop = e => { e.preventDefault(); $(drop).classList.remove("over"); upload(e.dataTransfer.files); };
+   return box;
+ }
+-const boxes = {src: makeBox("sources", "drop", "src-count", "src-grid", "source images", 1), sty: makeBox("styles", "sty-drop", "sty-count", "sty-grid", "style images", 0)};
++const boxes = {src: makeBox("sources", "drop", "src-count", "src-grid", "source images", 1, "src-tools"), sty: makeBox("styles", "sty-drop", "sty-count", "sty-grid", "style images", 0, "sty-tools")};
++
++// ---------- dashboard: which categories a run uses ----------
++async function renderDashCats() {
++  const s = lastSet; if (!s) return;
++  let src, sty;
++  try { [src, sty] = await Promise.all([api("/api/sources"), api("/api/styles")]); } catch (_) { return; }
++  const group = (title, d, key, note) => {
++    if (!d.categories.length) return "";
++    const pick = s[key] || [], n = pick.length ? d.files.filter(f => pick.includes(f.category || "")).length : d.files.length;
++    const chip = (v, label, cnt) => '<button class="chip' + (pick.includes(v) ? " on" : "") + '" data-ck="' + key + '" data-cv="' + esc(v) + '">' + esc(label) + "<b>" + cnt + "</b></button>";
++    return '<div class="dcats"><label style="margin:0">' + title + ' <span class="muted">· ' + n + " images" + (note ? " · " + note : "") + "</span></label><div class=\"chips\">" +
++      '<button class="chip' + (pick.length ? "" : " on") + '" data-ck="' + key + '" data-cv="*">All<b>' + d.files.length + "</b></button>" +
++      d.categories.map(c => chip(c.name, c.name, c.count)).join("") + chip("", "Uncategorized", d.uncategorized) + "</div></div>";
++  };
++  $("d-cats").innerHTML = group("Source categories", src, "source_cats", s.style_from === "both" ? "also used as styles" : "") +
++    (s.style_from === "sources" ? "" : group("Style categories", sty, "style_cats", ""));
++}
++$("d-cats").onclick = async e => {
++  const b = e.target.closest("[data-ck]"); if (!b || !lastSet) return;
++  const key = b.dataset.ck, v = b.dataset.cv;
++  let list = [...(lastSet[key] || [])];
++  if (v === "*") list = []; else list = list.includes(v) ? list.filter(x => x !== v) : [...list, v];
++  try { lastSet = await api("/api/settings", {method: "PUT", json: {[key]: list}}); renderDashCats(); } catch (err) { $("d-err").textContent = err.message; }
++};
+ $("sty-from").onchange = async () => {
+   try { lastSet = await api("/api/settings", {method: "PUT", json: {style_from: $("sty-from").value}}); toast("Saved"); } catch (e) { alert(e.message); }
+ };
+diff --git a/internal/web/categories.go b/internal/web/categories.go
+new file mode 100644
+index 0000000..bcfbf54
+--- /dev/null
++++ b/internal/web/categories.go
+@@ -0,0 +1,170 @@
++package web
++
++import (
++	"errors"
++	"net/http"
++	"slices"
++	"strings"
++
++	"github.com/sahand363/blendartai/internal/config"
++	"github.com/sahand363/blendartai/internal/store"
++)
++
++type categoryView struct {
++	Name  string `json:"name"`
++	Count int    `json:"count"`
++}
++
++func nonNil(s []string) []string {
++	if s == nil {
++		return []string{}
++	}
++	return s
++}
++
++// keepFiles keeps the files whose name passes allow.
++func keepFiles(files []store.FileInfo, allow func(string) bool) []store.FileInfo {
++	out := []store.FileInfo{}
++	for _, f := range files {
++		if allow(f.Name) {
++			out = append(out, f)
++		}
++	}
++	return out
++}
++
++// boxView lists a box (Sources or Styles) with each image's category and
++// the categories with their counts.
++func boxView(dir string) (map[string]any, error) {
++	files, err := store.ListImages(dir)
++	if err != nil {
++		return nil, err
++	}
++	c := store.LoadCategories(dir)
++	counts := map[string]int{}
++	none := 0
++	for i := range files {
++		cat := c.Files[files[i].Name]
++		files[i].Category = cat
++		if cat == "" {
++			none++
++		} else {
++			counts[cat]++
++		}
++	}
++	cats := make([]categoryView, 0, len(c.List))
++	for _, n := range c.List {
++		cats = append(cats, categoryView{Name: n, Count: counts[n]})
++	}
++	return map[string]any{"files": files, "categories": cats, "uncategorized": none}, nil
++}
++
++func (s *Server) handleListBox(dir string) http.HandlerFunc {
++	return func(w http.ResponseWriter, r *http.Request) {
++		v, err := boxView(dir)
++		if err != nil {
++			writeErr(w, http.StatusInternalServerError, err.Error())
++			return
++		}
++		writeJSON(w, http.StatusOK, v)
++	}
++}
++
++// handleCategories adds, renames, deletes categories and moves images into
++// one. A rename or delete also updates the run's category choice.
++func (s *Server) handleCategories(dir string, styles bool) http.HandlerFunc {
++	return func(w http.ResponseWriter, r *http.Request) {
++		var req struct {
++			Action  string   `json:"action"` // add, rename, delete, assign
++			Name    string   `json:"name"`
++			NewName string   `json:"new_name"`
++			Files   []string `json:"files"`
++		}
++		if !readJSON(w, r, &req) {
++			return
++		}
++		var err error
++		switch req.Action {
++		case "add":
++			_, err = store.AddCategory(dir, req.Name)
++		case "rename":
++			var clean string
++			if clean, err = store.CleanCategory(req.NewName); err == nil {
++				if _, err = store.RenameCategory(dir, req.Name, clean); err == nil {
++					s.updateCatChoice(styles, func(list []string) []string {
++						for i, n := range list {
++							if n == req.Name {
++								list[i] = clean
++							}
++						}
++						return list
++					})
++				}
++			}
++		case "delete":
++			if _, err = store.DeleteCategory(dir, req.Name); err == nil {
++				s.updateCatChoice(styles, func(list []string) []string {
++					return slices.DeleteFunc(list, func(n string) bool { return n == req.Name })
++				})
++			}
++		case "assign":
++			if len(req.Files) == 0 {
++				err = errors.New("select images first")
++			} else {
++				_, err = store.AssignCategory(dir, req.Files, req.Name)
++			}
++		default:
++			err = errors.New("unknown action")
++		}
++		if err != nil {
++			if errors.Is(err, store.ErrPathTraversal) {
++				writeStoreErr(w, err)
++				return
++			}
++			writeErr(w, http.StatusBadRequest, err.Error())
++			return
++		}
++		v, err := boxView(dir)
++		if err != nil {
++			writeErr(w, http.StatusInternalServerError, err.Error())
++			return
++		}
++		writeJSON(w, http.StatusOK, v)
++	}
++}
++
++func (s *Server) updateCatChoice(styles bool, fn func([]string) []string) {
++	_, _ = s.settings.Update(func(c *config.Settings) error {
++		if styles {
++			c.StyleCats = fn(slices.Clone(c.StyleCats))
++		} else {
++			c.SourceCats = fn(slices.Clone(c.SourceCats))
++		}
++		return nil
++	})
++}
++
++// catNote says which categories a run picks from, for the activity log.
++func catNote(set config.Settings) string {
++	name := func(list []string) string {
++		if len(list) == 0 {
++			return "all"
++		}
++		out := make([]string, len(list))
++		for i, n := range list {
++			if n == "" {
++				n = "uncategorized"
++			}
++			out[i] = n
++		}
++		return strings.Join(out, ", ")
++	}
++	if len(set.SourceCats) == 0 && len(set.StyleCats) == 0 {
++		return ""
++	}
++	note := "sources " + name(set.SourceCats)
++	if set.StyleFrom != config.StyleFromSources {
++		note += "; styles " + name(set.StyleCats)
++	}
++	return note
++}
+diff --git a/internal/web/providers.go b/internal/web/providers.go
+index 9347ecb..cbcf5dd 100644
+--- a/internal/web/providers.go
++++ b/internal/web/providers.go
+@@ -123,6 +123,8 @@ func settingsView(s config.Settings) map[string]any {
+ 		"default_suffix":     config.DefaultPromptSuffix,
+ 		"text_only":          s.TextOnly,
+ 		"style_from":         s.StyleFrom,
++		"source_cats":        nonNil(s.SourceCats),
++		"style_cats":         nonNil(s.StyleCats),
+ 		"step_delay_sec":     s.StepDelaySec,
+ 		"limit_wait_sec":     s.LimitWaitSec,
+ 		"limit_retries":      s.LimitRetries,
+diff --git a/internal/web/server.go b/internal/web/server.go
+index 973bddc..9d7fcec 100644
+--- a/internal/web/server.go
++++ b/internal/web/server.go
+@@ -106,9 +106,11 @@ func (s *Server) Handler() http.Handler {
+ 	mux.HandleFunc("GET /api/image", a(s.handleImage))
+ 	mux.HandleFunc("POST /api/pick", a(s.handlePick))
+ 	mux.HandleFunc("POST /api/reject", a(s.handleReject))
+-	mux.HandleFunc("GET /api/sources", a(s.handleListDir(s.opt.SourcesDir)))
++	mux.HandleFunc("GET /api/sources", a(s.handleListBox(s.opt.SourcesDir)))
++	mux.HandleFunc("POST /api/sources/categories", a(s.handleCategories(s.opt.SourcesDir, false)))
++	mux.HandleFunc("POST /api/styles/categories", a(s.handleCategories(s.opt.StylesDir, true)))
+ 	mux.HandleFunc("POST /api/sources", a(s.handleUpload(s.opt.SourcesDir)))
+-	mux.HandleFunc("GET /api/styles", a(s.handleListDir(s.opt.StylesDir)))
++	mux.HandleFunc("GET /api/styles", a(s.handleListBox(s.opt.StylesDir)))
+ 	mux.HandleFunc("POST /api/styles", a(s.handleUpload(s.opt.StylesDir)))
+ 	mux.HandleFunc("DELETE /api/styles", a(s.handleDeleteIn(s.opt.StylesDir)))
+ 	mux.HandleFunc("GET /api/styles/file", a(s.handleFileIn(s.opt.StylesDir)))
+@@ -392,12 +394,22 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
+ 		writeErr(w, http.StatusBadRequest, err.Error())
+ 		return
+ 	}
+-	srcs, _ := store.ListImages(s.opt.SourcesDir)
+-	stys, _ := store.ListImages(s.opt.StylesDir)
++	srcAllow := store.CategoryFilter(s.opt.SourcesDir, set.SourceCats)
++	styAllow := store.CategoryFilter(s.opt.StylesDir, set.StyleCats)
++	allSrcs, _ := store.ListImages(s.opt.SourcesDir)
++	allStys, _ := store.ListImages(s.opt.StylesDir)
++	srcs := keepFiles(allSrcs, srcAllow)
++	stys := keepFiles(allStys, styAllow)
+ 	switch {
+-	case len(srcs) == 0:
++	case len(allSrcs) == 0:
+ 		writeErr(w, http.StatusBadRequest, "upload source images first (they give the subject)")
+ 		return
++	case len(srcs) == 0:
++		writeErr(w, http.StatusBadRequest, "no source images in the chosen categories")
++		return
++	case set.StyleFrom == config.StyleFromStyles && len(allStys) > 0 && len(stys) == 0:
++		writeErr(w, http.StatusBadRequest, "no style images in the chosen style categories")
++		return
+ 	case set.StyleFrom == config.StyleFromStyles && len(stys) == 0:
+ 		writeErr(w, http.StatusBadRequest, "style images come from Styles, but Styles is empty")
+ 		return
+@@ -414,6 +426,8 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
+ 		Prompt: set.DescribePrompt, DescribeModel: dLabel, ImageModel: iLabel, ImageSize: set.ImageSize,
+ 		TextOnly: set.TextOnly, Suffix: set.PromptSuffix,
+ 		StyleDir: s.opt.StylesDir, StyleFrom: set.StyleFrom,
++		SourceAllow: srcAllow, StyleAllow: styAllow,
++		CatNote:      catNote(set),
+ 		StepDelay:    time.Duration(set.StepDelaySec) * time.Second,
+ 		LimitWait:    time.Duration(set.LimitWaitSec) * time.Second,
+ 		LimitRetries: set.LimitRetries,
+@@ -686,6 +700,7 @@ func (s *Server) upload(dir string, w http.ResponseWriter, r *http.Request) {
+ 	}
+ 	saved := []string{}
+ 	errs := []string{}
++	category := ""
+ 	for {
+ 		part, err := mr.NextPart()
+ 		if err == io.EOF {
+@@ -701,6 +716,10 @@ func (s *Server) upload(dir string, w http.ResponseWriter, r *http.Request) {
+ 			break
+ 		}
+ 		if part.FileName() == "" {
++			if part.FormName() == "category" {
++				b, _ := io.ReadAll(io.LimitReader(part, 512))
++				category = strings.TrimSpace(string(b))
++			}
+ 			part.Close()
+ 			continue
+ 		}
+@@ -712,6 +731,11 @@ func (s *Server) upload(dir string, w http.ResponseWriter, r *http.Request) {
+ 		}
+ 		saved = append(saved, name)
+ 	}
++	if category != "" && len(saved) > 0 {
++		if _, err := store.AssignCategory(dir, saved, category); err != nil {
++			errs = append(errs, "category: "+err.Error())
++		}
++	}
+ 	status := http.StatusOK
+ 	if len(saved) == 0 && len(errs) > 0 {
+ 		status = http.StatusBadRequest
+@@ -739,6 +763,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
+ 		PromptSuffix   *string  `json:"prompt_suffix"`
+ 		TextOnly       *bool    `json:"text_only"`
+ 		StyleFrom      *string  `json:"style_from"`
++		SourceCats     []string `json:"source_cats"`
++		StyleCats      []string `json:"style_cats"`
+ 		StepDelaySec   *int     `json:"step_delay_sec"`
+ 		LimitWaitSec   *int     `json:"limit_wait_sec"`
+ 		LimitRetries   *int     `json:"limit_retries"`
+@@ -769,6 +795,12 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
+ 		if req.StyleFrom != nil {
+ 			c.StyleFrom = *req.StyleFrom
+ 		}
++		if req.SourceCats != nil {
++			c.SourceCats = req.SourceCats
++		}
++		if req.StyleCats != nil {
++			c.StyleCats = req.StyleCats
++		}
+ 		if req.StepDelaySec != nil {
+ 			c.StepDelaySec = *req.StepDelaySec
+ 		}

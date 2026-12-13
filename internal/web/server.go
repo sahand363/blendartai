@@ -106,9 +106,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/image", a(s.handleImage))
 	mux.HandleFunc("POST /api/pick", a(s.handlePick))
 	mux.HandleFunc("POST /api/reject", a(s.handleReject))
-	mux.HandleFunc("GET /api/sources", a(s.handleListDir(s.opt.SourcesDir)))
+	mux.HandleFunc("GET /api/sources", a(s.handleListBox(s.opt.SourcesDir)))
+	mux.HandleFunc("POST /api/sources/categories", a(s.handleCategories(s.opt.SourcesDir, false)))
+	mux.HandleFunc("POST /api/styles/categories", a(s.handleCategories(s.opt.StylesDir, true)))
 	mux.HandleFunc("POST /api/sources", a(s.handleUpload(s.opt.SourcesDir)))
-	mux.HandleFunc("GET /api/styles", a(s.handleListDir(s.opt.StylesDir)))
+	mux.HandleFunc("GET /api/styles", a(s.handleListBox(s.opt.StylesDir)))
 	mux.HandleFunc("POST /api/styles", a(s.handleUpload(s.opt.StylesDir)))
 	mux.HandleFunc("DELETE /api/styles", a(s.handleDeleteIn(s.opt.StylesDir)))
 	mux.HandleFunc("GET /api/styles/file", a(s.handleFileIn(s.opt.StylesDir)))
@@ -392,11 +394,21 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	srcs, _ := store.ListImages(s.opt.SourcesDir)
-	stys, _ := store.ListImages(s.opt.StylesDir)
+	srcAllow := store.CategoryFilter(s.opt.SourcesDir, set.SourceCats)
+	styAllow := store.CategoryFilter(s.opt.StylesDir, set.StyleCats)
+	allSrcs, _ := store.ListImages(s.opt.SourcesDir)
+	allStys, _ := store.ListImages(s.opt.StylesDir)
+	srcs := keepFiles(allSrcs, srcAllow)
+	stys := keepFiles(allStys, styAllow)
 	switch {
-	case len(srcs) == 0:
+	case len(allSrcs) == 0:
 		writeErr(w, http.StatusBadRequest, "upload source images first (they give the subject)")
+		return
+	case len(srcs) == 0:
+		writeErr(w, http.StatusBadRequest, "no source images in the chosen categories")
+		return
+	case set.StyleFrom == config.StyleFromStyles && len(allStys) > 0 && len(stys) == 0:
+		writeErr(w, http.StatusBadRequest, "no style images in the chosen style categories")
 		return
 	case set.StyleFrom == config.StyleFromStyles && len(stys) == 0:
 		writeErr(w, http.StatusBadRequest, "style images come from Styles, but Styles is empty")
@@ -414,6 +426,8 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		Prompt: set.DescribePrompt, DescribeModel: dLabel, ImageModel: iLabel, ImageSize: set.ImageSize,
 		TextOnly: set.TextOnly, Suffix: set.PromptSuffix,
 		StyleDir: s.opt.StylesDir, StyleFrom: set.StyleFrom,
+		SourceAllow: srcAllow, StyleAllow: styAllow,
+		CatNote:      catNote(set),
 		StepDelay:    time.Duration(set.StepDelaySec) * time.Second,
 		LimitWait:    time.Duration(set.LimitWaitSec) * time.Second,
 		LimitRetries: set.LimitRetries,
@@ -686,6 +700,7 @@ func (s *Server) upload(dir string, w http.ResponseWriter, r *http.Request) {
 	}
 	saved := []string{}
 	errs := []string{}
+	category := ""
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -701,6 +716,10 @@ func (s *Server) upload(dir string, w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if part.FileName() == "" {
+			if part.FormName() == "category" {
+				b, _ := io.ReadAll(io.LimitReader(part, 512))
+				category = strings.TrimSpace(string(b))
+			}
 			part.Close()
 			continue
 		}
@@ -711,6 +730,11 @@ func (s *Server) upload(dir string, w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		saved = append(saved, name)
+	}
+	if category != "" && len(saved) > 0 {
+		if _, err := store.AssignCategory(dir, saved, category); err != nil {
+			errs = append(errs, "category: "+err.Error())
+		}
 	}
 	status := http.StatusOK
 	if len(saved) == 0 && len(errs) > 0 {
@@ -739,6 +763,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		PromptSuffix   *string  `json:"prompt_suffix"`
 		TextOnly       *bool    `json:"text_only"`
 		StyleFrom      *string  `json:"style_from"`
+		SourceCats     []string `json:"source_cats"`
+		StyleCats      []string `json:"style_cats"`
 		StepDelaySec   *int     `json:"step_delay_sec"`
 		LimitWaitSec   *int     `json:"limit_wait_sec"`
 		LimitRetries   *int     `json:"limit_retries"`
@@ -768,6 +794,12 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.StyleFrom != nil {
 			c.StyleFrom = *req.StyleFrom
+		}
+		if req.SourceCats != nil {
+			c.SourceCats = req.SourceCats
+		}
+		if req.StyleCats != nil {
+			c.StyleCats = req.StyleCats
 		}
 		if req.StepDelaySec != nil {
 			c.StepDelaySec = *req.StepDelaySec

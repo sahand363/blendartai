@@ -53,6 +53,19 @@ main{max-width:1300px;margin:0 auto;padding:18px 16px 60px}
 .thumb img{display:block;width:100%;aspect-ratio:1;object-fit:cover;cursor:zoom-in;background:#0a0c10}
 .thumb .cap{padding:6px 8px;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .thumb .x{position:absolute;top:6px;right:6px;padding:2px 8px;background:rgba(0,0,0,.6);border-color:transparent}
+.thumb .ck{position:absolute;top:6px;left:6px;width:18px;height:18px;margin:0;accent-color:var(--accent2);cursor:pointer}
+.thumb.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.thumb .tag{display:inline-block;margin-left:6px;padding:0 6px;border-radius:99px;border:1px solid var(--line);font-size:11px;color:var(--accent)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.chip{padding:4px 11px;border-radius:99px;font-size:12px;color:var(--muted)}
+.chip b{font-weight:400;opacity:.7;margin-left:4px}
+.chip.on{background:var(--accent2);border-color:var(--accent2);color:#fff}
+.chip.add{border-style:dashed}
+.boxtools{display:flex;flex-direction:column;gap:10px;margin-bottom:12px}
+.selbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.selbar select{width:auto;min-width:160px}
+.dcats{margin-top:12px}
+.dcats .chips{margin-top:4px}
 .pair{margin:18px 0}
 .pair h4{margin:0 0 8px;font-weight:600;color:var(--muted);font-size:13px}
 .lb{position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:50;display:flex;flex-direction:column}
@@ -172,6 +185,7 @@ code{background:#10131a;padding:2px 6px;border-radius:6px}
       <h3 style="margin-top:0">Run</h3>
       <p class="muted" id="d-hint"></p>
       <label class="sw"><input type="checkbox" id="d-imgs"><i></i><span><b id="d-imgs-t">Make images</b> <span class="muted" id="d-imgs-s" style="font-size:12px"></span></span></label>
+      <div id="d-cats"></div>
       <div class="row">
         <div><label id="d-target-l">Images to make</label><input id="d-target" type="number" min="1"></div>
         <div><label>Max USD (0 = off)</label><input id="d-usd" type="number" min="0" step="0.01"></div>
@@ -213,6 +227,7 @@ code{background:#10131a;padding:2px 6px;border-radius:6px}
   <p class="muted" style="margin-top:0">Sources give the subject (the first image). Depending on Settings they can also be used as styles.</p>
   <div class="drop" id="drop"></div>
   <div class="muted" id="src-count" style="margin-bottom:10px"></div>
+  <div class="boxtools" id="src-tools"></div>
   <div class="thumbs" id="src-grid"></div>
 </section>
 
@@ -223,6 +238,7 @@ code{background:#10131a;padding:2px 6px;border-radius:6px}
   </div>
   <div class="drop" id="sty-drop"></div>
   <div class="muted" id="sty-count" style="margin-bottom:10px"></div>
+  <div class="boxtools" id="sty-tools"></div>
   <div class="thumbs" id="sty-grid"></div>
 </section>
 
@@ -468,7 +484,7 @@ let lastSet = null;
 const refLabel = (set, ref) => { if (!ref || !ref.provider_id) return "not picked"; const p = set.providers.find(x => x.id === ref.provider_id); return (p ? p.name : "?") + " / " + ref.model; };
 async function loadDash() {
   try { const s = await api("/api/settings"); lastSet = s; $("d-target").value = s.target_images; $("d-usd").value = s.max_usd;
-    $("d-imgs").checked = !s.text_only; renderImgsToggle();
+    $("d-imgs").checked = !s.text_only; renderImgsToggle(); renderDashCats();
   } catch (_) {}
   loadStatus();
 }
@@ -726,31 +742,82 @@ $("f-body").onclick = async e => {
 
 // ---------- sources and styles ----------
 const DROP_TXT = "Drop images here or tap to upload (PNG, JPEG, WebP, up to 20 MB each)";
-function makeBox(api_, drop, count, grid, noun, need) {
-  const box = {};
-  box.load = async () => {
-    const d = await api("/api/" + api_);
-    $(count).textContent = d.files.length + " " + noun + (need && d.files.length < need ? " (need at least " + need + ")" : "");
-    $(grid).innerHTML = d.files.map(f => {
-      const u = BASE + "/api/" + api_ + "/file?name=" + enc(f.name);
-      return '<div class="thumb"><img loading="lazy" src="' + u + '" data-view="' + u + '" data-cap="' + esc(f.name) + '"><div class="cap">' + esc(f.name) + '</div><button class="x" data-del="' + esc(f.name) + '">✕</button></div>';
-    }).join("") || '<p class="muted">Empty.</p>';
+function makeBox(api_, drop, count, grid, noun, need, tools) {
+  // view: "*" all, "" uncategorized, or a category name.
+  const box = {data: {files: [], categories: [], uncategorized: 0}, view: "*", sel: new Set()};
+  const shown = () => box.data.files.filter(f => box.view === "*" || (f.category || "") === box.view);
+  const catApi = async body => {
+    try { box.data = await api("/api/" + api_ + "/categories", {method: "POST", json: body}); render(); if (typeof renderDashCats === "function") renderDashCats(); return true; }
+    catch (e) { alert(e.message); return false; }
   };
+  const askName = (msg, def) => { const n = prompt(msg, def || ""); return n === null ? null : n.trim(); };
+  function render() {
+    const d = box.data, files = shown();
+    if (box.view !== "*" && box.view !== "" && !d.categories.some(c => c.name === box.view)) box.view = "*";
+    const names = new Set(d.files.map(f => f.name)); [...box.sel].forEach(n => { if (!names.has(n)) box.sel.delete(n); });
+    $(count).textContent = d.files.length + " " + noun + (need && d.files.length < need ? " (need at least " + need + ")" : "");
+    const chip = (v, label, n) => '<button class="chip' + (box.view === v ? " on" : "") + '" data-cat="' + esc(v) + '">' + esc(label) + (n === undefined ? "" : "<b>" + n + "</b>") + "</button>";
+    let h = '<div class="chips">' + chip("*", "All", d.files.length) + d.categories.map(c => chip(c.name, c.name, c.count)).join("") +
+      (d.categories.length ? chip("", "Uncategorized", d.uncategorized) : "") + '<button class="chip add" data-act="new">+ New category</button>';
+    if (box.view !== "*" && box.view !== "") h += '<button class="chip" data-act="rename">Rename</button><button class="chip" data-act="delcat" style="color:var(--bad)">Delete category</button>';
+    h += "</div>";
+    const allOn = files.length && files.every(f => box.sel.has(f.name));
+    const opts = d.categories.map(c => '<option value="c:' + esc(c.name) + '">' + esc(c.name) + "</option>").join("");
+    h += '<div class="selbar"><label style="display:flex;gap:8px;align-items:center;margin:0;cursor:pointer"><input type="checkbox" data-act="all" style="width:auto"' + (allOn ? " checked" : "") + "> Select all shown</label>" +
+      '<span class="muted" style="font-size:12px">' + box.sel.size + " selected</span>" +
+      '<select data-move>' + opts + '<option value="none">No category</option><option value="new">+ New category…</option></select>' +
+      '<button class="primary" data-act="move"' + (box.sel.size ? "" : " disabled") + ">Move to category</button>" +
+      (box.sel.size ? '<button data-act="clear">Clear selection</button>' : "") +
+      (box.view !== "*" && box.view !== "" ? '<span class="muted" style="font-size:12px">New uploads go to <b>' + esc(box.view) + "</b></span>" : "") + "</div>";
+    $(tools).innerHTML = h;
+    const mv = $(tools).querySelector("[data-move]");
+    if (box.view !== "*" && box.view !== "") mv.value = "c:" + box.view; else if (!d.categories.length) mv.value = "new";
+    $(grid).innerHTML = files.map(f => {
+      const u = BASE + "/api/" + api_ + "/file?name=" + enc(f.name), on = box.sel.has(f.name);
+      return '<div class="thumb' + (on ? " sel" : "") + '"><img loading="lazy" src="' + u + '" data-view="' + u + '" data-cap="' + esc(f.name) + '">' +
+        '<input type="checkbox" class="ck" data-pick="' + esc(f.name) + '"' + (on ? " checked" : "") + ">" +
+        '<div class="cap" title="' + esc(f.name) + '">' + esc(f.name) + (f.category && box.view === "*" ? '<span class="tag">' + esc(f.category) + "</span>" : "") + "</div>" +
+        '<button class="x" data-del="' + esc(f.name) + '">✕</button></div>';
+    }).join("") || '<p class="muted">' + (d.files.length ? "No images in this category." : "Empty.") + "</p>";
+  }
+  box.load = async () => { box.data = await api("/api/" + api_); render(); return box.data; };
+  box.get = () => box.data;
   const reset = () => {
     $(drop).innerHTML = DROP_TXT + '<input type="file" accept="image/png,image/jpeg,image/webp" multiple class="hidden">';
     $(drop).querySelector("input").onchange = e => upload(e.target.files);
   };
   async function upload(files) {
     if (!files.length) return;
-    const fd = new FormData(); [...files].forEach(f => fd.append("files", f, f.name));
+    const fd = new FormData();
+    if (box.view !== "*" && box.view !== "") fd.append("category", box.view);
+    [...files].forEach(f => fd.append("files", f, f.name));
     $(drop).textContent = "Uploading " + files.length + "…";
     try { const r = await api("/api/" + api_, {method: "POST", body: fd}); toast(r.saved.length + " uploaded" + (r.errors.length ? ", " + r.errors.length + " failed" : "")); if (r.errors.length) alert(r.errors.join("\n")); }
     catch (e) { alert(e.message); }
     reset(); box.load();
   }
+  $(tools).onclick = async e => {
+    const t = e.target.closest("button,input"); if (!t) return;
+    if (t.dataset.cat !== undefined) { box.view = t.dataset.cat; box.sel.clear(); render(); return; }
+    const a = t.dataset.act;
+    if (a === "all") { shown().forEach(f => t.checked ? box.sel.add(f.name) : box.sel.delete(f.name)); render(); }
+    if (a === "clear") { box.sel.clear(); render(); }
+    if (a === "new") { const n = askName("New category name:"); if (n && await catApi({action: "add", name: n})) { box.view = n; box.sel.clear(); render(); } }
+    if (a === "rename") { const old = box.view, n = askName("Rename category:", old); if (n && n !== old && await catApi({action: "rename", name: old, new_name: n})) { box.view = n; render(); } }
+    if (a === "delcat") { if (confirm('Delete category "' + box.view + '"? Its images stay, uncategorized.') && await catApi({action: "delete", name: box.view})) { box.view = "*"; render(); } }
+    if (a === "move") {
+      const v = $(tools).querySelector("[data-move]").value; let name = "";
+      if (v === "new") { name = askName("New category name:"); if (!name) return; }
+      else if (v.startsWith("c:")) name = v.slice(2);
+      const n = box.sel.size;
+      if (await catApi({action: "assign", name, files: [...box.sel]})) { box.sel.clear(); render(); toast(n + " moved to " + (name || "No category")); }
+    }
+  };
   $(grid).onclick = async e => {
+    const p = e.target.dataset.pick;
+    if (p !== undefined) { e.target.checked ? box.sel.add(p) : box.sel.delete(p); render(); return; }
     const n = e.target.dataset.del; if (!n) return;
-    if (!confirm("Delete " + n + "?")) return; await api("/api/" + api_ + "?name=" + enc(n), {method: "DELETE"}); box.load();
+    if (!confirm("Delete " + n + "?")) return; await api("/api/" + api_ + "?name=" + enc(n), {method: "DELETE"}); box.sel.delete(n); box.load();
   };
   reset();
   $(drop).onclick = e => { if (e.target.tagName !== "INPUT") $(drop).querySelector("input").click(); };
@@ -759,7 +826,31 @@ function makeBox(api_, drop, count, grid, noun, need) {
   $(drop).ondrop = e => { e.preventDefault(); $(drop).classList.remove("over"); upload(e.dataTransfer.files); };
   return box;
 }
-const boxes = {src: makeBox("sources", "drop", "src-count", "src-grid", "source images", 1), sty: makeBox("styles", "sty-drop", "sty-count", "sty-grid", "style images", 0)};
+const boxes = {src: makeBox("sources", "drop", "src-count", "src-grid", "source images", 1, "src-tools"), sty: makeBox("styles", "sty-drop", "sty-count", "sty-grid", "style images", 0, "sty-tools")};
+
+// ---------- dashboard: which categories a run uses ----------
+async function renderDashCats() {
+  const s = lastSet; if (!s) return;
+  let src, sty;
+  try { [src, sty] = await Promise.all([api("/api/sources"), api("/api/styles")]); } catch (_) { return; }
+  const group = (title, d, key, note) => {
+    if (!d.categories.length) return "";
+    const pick = s[key] || [], n = pick.length ? d.files.filter(f => pick.includes(f.category || "")).length : d.files.length;
+    const chip = (v, label, cnt) => '<button class="chip' + (pick.includes(v) ? " on" : "") + '" data-ck="' + key + '" data-cv="' + esc(v) + '">' + esc(label) + "<b>" + cnt + "</b></button>";
+    return '<div class="dcats"><label style="margin:0">' + title + ' <span class="muted">· ' + n + " images" + (note ? " · " + note : "") + "</span></label><div class=\"chips\">" +
+      '<button class="chip' + (pick.length ? "" : " on") + '" data-ck="' + key + '" data-cv="*">All<b>' + d.files.length + "</b></button>" +
+      d.categories.map(c => chip(c.name, c.name, c.count)).join("") + chip("", "Uncategorized", d.uncategorized) + "</div></div>";
+  };
+  $("d-cats").innerHTML = group("Source categories", src, "source_cats", s.style_from === "both" ? "also used as styles" : "") +
+    (s.style_from === "sources" ? "" : group("Style categories", sty, "style_cats", ""));
+}
+$("d-cats").onclick = async e => {
+  const b = e.target.closest("[data-ck]"); if (!b || !lastSet) return;
+  const key = b.dataset.ck, v = b.dataset.cv;
+  let list = [...(lastSet[key] || [])];
+  if (v === "*") list = []; else list = list.includes(v) ? list.filter(x => x !== v) : [...list, v];
+  try { lastSet = await api("/api/settings", {method: "PUT", json: {[key]: list}}); renderDashCats(); } catch (err) { $("d-err").textContent = err.message; }
+};
 $("sty-from").onchange = async () => {
   try { lastSet = await api("/api/settings", {method: "PUT", json: {style_from: $("sty-from").value}}); toast("Saved"); } catch (e) { alert(e.message); }
 };

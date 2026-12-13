@@ -71,6 +71,12 @@ type RunConfig struct {
 	// "sources" (default when empty), "styles" or "both".
 	StyleDir  string
 	StyleFrom string
+	// SourceAllow and StyleAllow, when set, keep only the images (by file
+	// name) of the chosen categories. Source images used as styles follow
+	// SourceAllow. CatNote describes the choice for the activity log.
+	SourceAllow func(name string) bool
+	StyleAllow  func(name string) bool
+	CatNote     string
 	// StepDelay waits between steps. LimitWait / LimitRetries: on a rate
 	// limit or quota error, wait LimitWait and try again up to LimitRetries
 	// times (0 = give up at once). Zero LimitWait uses 15s/30s steps.
@@ -336,9 +342,11 @@ func (r *Runner) loop(ctx context.Context, runID string, cfg RunConfig, eng Engi
 		r.finish(runID, "error", err.Error())
 		return
 	}
+	sources = keepImages(sources, cfg.SourceAllow)
 	var styleImgs []string
 	if cfg.StyleDir != "" && cfg.StyleFrom != "" && cfg.StyleFrom != "sources" {
 		styleImgs, _ = ListSourceImages(cfg.StyleDir)
+		styleImgs = keepImages(styleImgs, cfg.StyleAllow)
 	}
 	var stylePool []string
 	switch cfg.StyleFrom {
@@ -351,7 +359,7 @@ func (r *Runner) loop(ctx context.Context, runID string, cfg RunConfig, eng Engi
 	}
 	deck := &pairDeck{contents: sources, styles: stylePool, rng: r.rng}
 	if len(sources) == 0 || deck.size() == 0 {
-		r.finish(runID, "not_enough_sources", "need a source image and a different style image")
+		r.finish(runID, "not_enough_sources", "need a source image and a different style image (check the chosen categories)")
 		return
 	}
 	isStyleDir := map[string]bool{}
@@ -366,6 +374,9 @@ func (r *Runner) loop(ctx context.Context, runID string, cfg RunConfig, eng Engi
 	} else {
 		r.emit(runID, 0, "info", "Run started: %d source images, %s, target %d images. Describe: %s. Image: %s.",
 			len(sources), styleNote(cfg.StyleFrom, len(stylePool)), cfg.Target, cfg.DescribeModel, cfg.ImageModel)
+	}
+	if cfg.CatNote != "" {
+		r.emit(runID, 0, "info", "Categories: %s.", cfg.CatNote)
 	}
 	if cfg.StepDelay > 0 || cfg.LimitWait > 0 {
 		r.emit(runID, 0, "info", "Pacing: %s between steps; on a rate limit wait %s and retry, up to %d times.", cfg.StepDelay, cfg.LimitWait, cfg.LimitRetries)
@@ -759,6 +770,20 @@ func (d *pairDeck) next() [2]string {
 	p := d.deck[len(d.deck)-1]
 	d.deck = d.deck[:len(d.deck)-1]
 	return p
+}
+
+// keepImages keeps the paths whose file name passes allow (all when nil).
+func keepImages(paths []string, allow func(string) bool) []string {
+	if allow == nil {
+		return paths
+	}
+	out := paths[:0:0]
+	for _, p := range paths {
+		if allow(filepath.Base(p)) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // ListSourceImages returns sorted paths of .png, .jpg, .jpeg, .webp files.

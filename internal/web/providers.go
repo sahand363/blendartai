@@ -123,6 +123,8 @@ func settingsView(s config.Settings) map[string]any {
 		"default_suffix":     config.DefaultPromptSuffix,
 		"text_only":          s.TextOnly,
 		"style_from":         s.StyleFrom,
+		"source_cats":        nonNil(s.SourceCats),
+		"style_cats":         nonNil(s.StyleCats),
 		"step_delay_sec":     s.StepDelaySec,
 		"limit_wait_sec":     s.LimitWaitSec,
 		"limit_retries":      s.LimitRetries,

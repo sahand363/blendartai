@@ -19,6 +19,8 @@ type FileInfo struct {
 	Name    string    `json:"name"`
 	Size    int64     `json:"size"`
 	ModTime time.Time `json:"mod_time"`
+	// Category is filled by the panel for Sources and Styles ("" = none).
+	Category string `json:"category,omitempty"`
 }
 
 // PickedDir is where kept images are copied.
@@ -115,6 +117,7 @@ func DeleteImage(dir, name string) error {
 		return err
 	}
 	_ = os.Remove(strings.TrimSuffix(p, filepath.Ext(p)) + ".json")
+	forgetCategory(dir, name)
 	return nil
 }
 
