@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **SSL when port 80 is taken**: SSH menu, SSL / domain, option 1. If another service (Caddy, nginx…) owns port 80, the menu asks whether to stop it for about a minute, gets a Let's Encrypt certificate with certbot and starts it again. Renewals pause it the same way through certbot hooks and restart the panel.
+
 ## v1.6.0
 
 - **Foreign server relay**: Settings, *How AI calls go out*, *Through a foreign server*. Type the foreign server's IP, copy one command, paste it there. The panel connects by itself. TLS on port 443, a connect code both sides prove without sending, a 404 page for strangers (`scripts/relay.sh`, `blendartai-server relay`).

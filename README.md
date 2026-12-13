@@ -16,7 +16,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/sahand363/blendartai/main/sc
 
 The installer asks for a port (default 2096), starts the panel on plain HTTP and opens the SSH menu.
 
-SSL is added only from the menu (`sudo blendartai`, option 7 SSL / domain): reuse a certificate already on the server (certbot, x-ui), Let's Encrypt (only when port 80 is free or the panel is on 443; it never takes a port from another program), self-signed, your own certificate files, or a reverse proxy.
+SSL is added only from the menu (`sudo blendartai`, option 7 SSL / domain): reuse a certificate already on the server (certbot, x-ui), Let's Encrypt (when port 80 is taken by another service, it asks first, stops that service for about a minute, gets the certificate with certbot and starts it again; renewals do the same by themselves), self-signed, your own certificate files, or a reverse proxy.
 
 It prints the panel address and a one-time **setup code**. Open the panel, enter the code and create your admin login.
 
