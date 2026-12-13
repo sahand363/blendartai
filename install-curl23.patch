@@ -1,0 +1,28 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 8854a96..03f752c 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,7 @@
+ 
+ ## Unreleased
+ 
++- Installer: no more `curl: (23) Failure writing output to destination` line when it looks up the latest release.
+ - **Categories** for Sources and Styles: make categories, tick images (or *Select all shown*) and move them into one with one button. Filter the box by category; uploads made while a category is open go into it. Rename or delete a category (its images stay, uncategorized). Stored in a hidden `.categories.json` in each box, so backups carry them.
+ - **Dashboard: choose categories for a run**. Under *Run*, pick which Source and Style categories the random pairs come from (none picked = all). Source images used as styles follow the Source choice. The activity log names the categories.
+ - **SSL when port 80 is taken**: SSH menu, SSL / domain, option 1. If another service (Caddy, nginx…) owns port 80, the menu asks whether to stop it for about a minute, gets a Let's Encrypt certificate with certbot and starts it again. Renewals pause it the same way through certbot hooks and restart the panel.
+diff --git a/scripts/install.sh b/scripts/install.sh
+index 7a7adab..b1e9c69 100755
+--- a/scripts/install.sh
++++ b/scripts/install.sh
+@@ -41,7 +41,10 @@ case "$(uname -m)" in
+ esac
+ 
+ if [ -z "$VERSION" ]; then
+-  VERSION=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | grep -m1 '"tag_name"' | cut -d'"' -f4) || true
++  # Read the whole reply first: grep -m1 on the pipe closed it early and
++  # curl printed "(23) Failure writing output to destination".
++  LATEST=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest") || true
++  VERSION=$(printf '%s\n' "$LATEST" | grep -m1 '"tag_name"' | cut -d'"' -f4) || true
+   [ -n "$VERSION" ] || die "could not find the latest release"
+ fi
+ URL="https://github.com/$REPO/releases/download/$VERSION"

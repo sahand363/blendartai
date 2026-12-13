@@ -41,7 +41,10 @@ case "$(uname -m)" in
 esac
 
 if [ -z "$VERSION" ]; then
-  VERSION=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | grep -m1 '"tag_name"' | cut -d'"' -f4) || true
+  # Read the whole reply first: grep -m1 on the pipe closed it early and
+  # curl printed "(23) Failure writing output to destination".
+  LATEST=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest") || true
+  VERSION=$(printf '%s\n' "$LATEST" | grep -m1 '"tag_name"' | cut -d'"' -f4) || true
   [ -n "$VERSION" ] || die "could not find the latest release"
 fi
 URL="https://github.com/$REPO/releases/download/$VERSION"
